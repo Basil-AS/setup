@@ -2,6 +2,7 @@
 set -eu
 
 AWG_BASE_URL="https://2grey.github.io/awg-openwrt"
+LEGACY_AWG_BASE_URL="https://slava-shchipunov.github.io/awg-openwrt"
 AWG_KEY_URL="$AWG_BASE_URL/keys/awg-openwrt-feed.pem"
 AWG_KEY_FILE="/etc/apk/keys/awg-openwrt-feed.pem"
 CUSTOM_FEEDS_FILE="/etc/apk/repositories.d/customfeeds.list"
@@ -98,9 +99,10 @@ grep -q '^-----BEGIN PUBLIC KEY-----$' "$TMP_KEY" || fatal "Downloaded file is n
 cp "$TMP_KEY" "$AWG_KEY_FILE"
 chmod 0644 "$AWG_KEY_FILE"
 
-# Preserve unrelated custom feeds and replace only this project's AWG feed.
+# Preserve unrelated custom feeds and replace only AWG feeds.
 if [ -f "$CUSTOM_FEEDS_FILE" ]; then
-    grep -Fv "$AWG_BASE_URL/" "$CUSTOM_FEEDS_FILE" > "$TMP_FEEDS" || true
+    grep -Fv "$AWG_BASE_URL/" "$CUSTOM_FEEDS_FILE" |
+        grep -Fv "$LEGACY_AWG_BASE_URL/" > "$TMP_FEEDS" || true
 else
     : > "$TMP_FEEDS"
 fi
