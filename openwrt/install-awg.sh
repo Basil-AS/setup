@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-AWG_BASE_URL="https://slava-shchipunov.github.io/awg-openwrt"
+AWG_BASE_URL="https://2grey.github.io/awg-openwrt"
 AWG_KEY_URL="$AWG_BASE_URL/keys/awg-openwrt-feed.pem"
 AWG_KEY_FILE="/etc/apk/keys/awg-openwrt-feed.pem"
 CUSTOM_FEEDS_FILE="/etc/apk/repositories.d/customfeeds.list"
