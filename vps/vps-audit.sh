@@ -216,7 +216,185 @@ if [ "$mode" = full ] && has curl; then
    rec service_http "$name:$fam:$status:$verdict:$finalurl"
   done
  done
-else row 'Service checks' 'skipped (--full)'; fi
+for fam in 4 6; do
+   selected "$fam" || continue
+   youtube=$(curl_probe "-$fam" -fsSL --compressed --max-time 9 --max-filesize 1500000 'https://www.youtube.com/' 2>/dev/null || true)
+   gl=$(printf '%s' "$youtube" | grep -oE '"INNERTUBE_CONTEXT_GL"[[:space:]]*:[[:space:]]*"[A-Z]{2}"' | head -1 | grep -oE '[A-Z]{2}"
+if [ "$browser" = 1 ]; then
+ headr 08 'BROWSER / SCREENSHOTS'
+ if ! has python3 || ! python3 -c 'import playwright.sync_api' >/dev/null 2>&1; then
+  row Browser 'skipped: Playwright Python module not available'
+  rec browser_status skipped_missing_playwright
+ else
+  [ -n "$browser_dir" ] || browser_dir="./vps-audit-screenshots"
+  if [ -e "$browser_dir" ] && [ ! -d "$browser_dir" ]; then
+   row Browser 'skipped: screenshot path is not a directory'
+   rec browser_status skipped_bad_path
+  else
+   (umask 077; mkdir -p -- "$browser_dir") || true
+   if [ -d "$browser_dir" ]; then
+    row Browser 'isolated Chromium context; IP family unverified'
+    browser_results=$(mktemp)
+    python3 - "$browser_dir" "$proxy" > "$browser_results" <<'PYBROWSER'
+import sys
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+out=Path(sys.argv[1])
+proxy=sys.argv[2]
+sites=[
+ ('google','https://www.google.com/'),
+ ('youtube','https://www.youtube.com/'),
+ ('gemini','https://gemini.google.com/app'),
+ ('chatgpt','https://chatgpt.com/'),
+ ('claude','https://claude.ai/')
+]
+try:
+ with sync_playwright() as pw:
+  options={'headless':True}
+  if proxy:
+   options['proxy']={'server':proxy.replace('socks5h://','socks5://')}
+  try:
+   browser=pw.chromium.launch(**options)
+  except Exception:
+   print('browser|skipped|Chromium executable not installed')
+   sys.exit(0)
+  try:
+   context=browser.new_context()
+   try:
+    for name,url in sites:
+     page=context.new_page()
+     try:
+      res=page.goto(url,wait_until='domcontentloaded',timeout=8000)
+      title=page.title().lower()
+      final=page.url.lower()
+      status='unknown'
+      if any(marker in title+' '+final for marker in ('captcha','challenge','verify you are human','just a moment')):
+       status='challenge'
+      elif any(marker in final for marker in ('/login','/signin','accounts.google.com')):
+       status='auth_required'
+      page.screenshot(path=str(out/(name+'.png')),timeout=5000)
+      code=res.status if res else 'unknown'
+      print(name+'|'+status+'|HTTP='+str(code)+' screenshot='+name+'.png')
+     except Exception:
+      print(name+'|unknown|timeout or page/screenshot error')
+     finally:
+      page.close()
+   finally:
+    context.close()
+  finally:
+   browser.close()
+except Exception:
+ print('browser|unknown|browser run failed')
+PYBROWSER
+    while IFS='|' read -r name state details; do
+     [ -n "$name" ] || continue
+     row "Browser $name" "$state: $details"
+     rec "browser_$name" "$state:$details"
+    done < "$browser_results"
+    rm -f -- "$browser_results"
+   else
+    row Browser 'skipped: cannot create screenshot directory'
+    rec browser_status permission_denied
+   fi
+  fi
+ fi
+fi
+headr 09 'FINAL SUMMARY'
+row 'WireGuard module' "$(mod wireguard)"
+row 'AmneziaWG module' "$(mod amneziawg)"
+row 'Quality score' 'not issued without comparable benchmarks'
+row 'Privacy' 'review outbound IP and route before sharing'
+if [ -n "$json" ]; then
+ if [ "$json" != "-" ] && { [ -e "$json" ] || [ -L "$json" ]; }; then echo "Refusing to overwrite: $json" >&2; exit 1; fi
+ if ! has python3; then echo 'JSON export requires python3' >&2; exit 3; fi
+ python3 - "$tmp" "$json" "$mode" <<'PY' 1> >(if [ "$json" = "-" ]; then cat >&3; else cat; fi)
+import os,sys,json,re
+from datetime import datetime,timezone
+data={}
+checks=[]
+def source_for(k):
+ if k.startswith('country_ipwho_'): return 'https://ipwho.is/'
+ if k.startswith('country_'): return 'https://ipinfo.io/country'
+ if k.startswith('rdap_'): return 'https://rdap.org/ip/'
+ if k.startswith('youtube_gl_'): return 'https://www.youtube.com/ INNERTUBE_CONTEXT_GL'
+ if k.startswith('cf_trace_'): return 'https://claude.ai/cdn-cgi/trace'
+ if k.startswith('asn_'): return 'https://ipwho.is/'
+ if k.startswith('ipv6_source'): return 'https://api6.ipify.org'
+ if k.startswith('ipv'): return 'https://api4.ipify.org / https://api6.ipify.org'
+ if k.startswith('dnsbl_'): return 'DNS DNSBL'
+ if k.startswith('service_http'): return 'HTTP probe (see value for URL)'
+ if k.startswith('module_'): return '/sys/module and modinfo'
+ if k.startswith('sysbench_'): return 'sysbench'
+ if k.startswith('aes-') or k.startswith('chacha20-'): return 'openssl speed'
+ if k=='disk': return 'fio'
+ return 'local system'
+def classify(k,v):
+ if k=='service_http': return 'unknown'
+ if v in ('unavailable','unknown','not detected',''): return 'unknown'
+ if v.startswith('skipped'): return 'skipped'
+ if v.startswith('failed_or_unknown') or v.endswith(':failed_or_unknown'): return 'unknown'
+ if k.startswith('dnsbl_'): return v.split(':',1)[0]
+ if k.startswith('module_') and v=='loaded': return 'enabled'
+ if k.startswith('module_') and v=='available': return 'available'
+ return 'available'
+with open(sys.argv[1]) as f:
+ for line in f:
+  fields=line.rstrip('\n').split('\t',2)
+  if len(fields)!=3: continue
+  k,v,checked=fields
+  if k in data:
+   if not isinstance(data[k],list): data[k]=[data[k]]
+   data[k].append(v)
+  else: data[k]=v
+  check={'id':k,'status':classify(k,v),'value':v or None,'source':source_for(k),'checked_at_utc':checked,'reason':None}
+  if k=='service_http':
+   parts=v.split(':',4)
+   if len(parts)==5:
+    name,family,code,verdict,url=parts
+    check.update({'service':name,'family':'IPv'+family,'http_status':int(code) if code.isdigit() else None,'url':url,'method':'GET','evidence':'HTTP status only','parser_version':'http-v1','result':verdict,'country':None,'observed_ip':None})
+    check['reason']='HTTP response does not prove service/model access or country'
+  if k.startswith('youtube_gl_'):
+   check.update({'country':v if v!='unknown' else None,'evidence':'YouTube internal page marker, not verified account region','parser_version':'youtube-gl-v1'})
+  if k.startswith('cf_trace_'):
+   check.update({'evidence':'Cloudflare edge data, not Claude model region','parser_version':'cf-trace-v1'})
+  if k=='ipv6_source':
+   check['reason']='This probes one explicit source; failure may be egress, endpoint or NAT'
+  checks.append(check)
+obj={
+ 'schema_version':2,
+ 'tool':{'name':'VPS Audit','version':'0.2.0'},
+ 'generated_at_utc':datetime.now(timezone.utc).isoformat(),
+ 'profile':sys.argv[3],
+ 'results':data,
+ 'checks':checks,
+ 'notes':['Unknown and unverified are not zero','HTTP status does not establish model access','CDN country is not user region','Kernel module visibility does not prove a working VPN tunnel']
+}
+if sys.argv[2]=='-':
+ print(json.dumps(obj,indent=2,ensure_ascii=False))
+else:
+ fd=os.open(sys.argv[2],os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+ with os.fdopen(fd,'w') as f: json.dump(obj,f,indent=2,ensure_ascii=False)
+
+PY
+ if [ "$json" = "-" ]; then :; else row JSON "$json"; fi
+fi
+ | tr -d '"' || true)
+   if [[ "$gl" =~ ^[A-Z]{2}$ ]]; then
+    row "YouTube IPv$fam context GL" "$gl (internal page marker; not account country)"
+    rec "youtube_gl_$fam" "$gl"
+   else
+    row "YouTube IPv$fam context GL" 'unknown (not present / parser changed / network)'
+    rec "youtube_gl_$fam" unknown
+   fi
+   trace=$(curl_probe "-$fam" -fsSL --max-time 7 "https://claude.ai/cdn-cgi/trace" 2>/dev/null || true)
+   edge_loc=$(printf '%s' "$trace" | awk -F= '/^loc=/{print $2;exit}')
+   edge_colo=$(printf '%s' "$trace" | awk -F= '/^colo=/{print $2;exit}')
+   [ -n "$edge_loc" ] || edge_loc=unknown
+   [ -n "$edge_colo" ] || edge_colo=unknown
+   row "Claude IPv$fam CF trace" "edge loc=$edge_loc, colo=$edge_colo (not Claude account region)"
+   rec "cf_trace_$fam" "$edge_loc:$edge_colo"
+  done
+ else row 'Service checks' 'skipped (--full)'; fi
 if [ "$browser" = 1 ]; then
  headr 08 'BROWSER / SCREENSHOTS'
  if ! has python3 || ! python3 -c 'import playwright.sync_api' >/dev/null 2>&1; then
