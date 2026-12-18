@@ -137,13 +137,13 @@ if proto=='tcp':
  elif mode=='download': down=mbps(recv or sent)
  else:
   # Reject ambiguous version-specific bidir schemas rather than reporting false figures.
-  a=end.get('sum_sent_bidir')
-  b=end.get('sum_received_bidir')
+  a=end.get('sum_received') or end.get('sum_sent')
+  b=end.get('sum_received_bidir_reverse') or end.get('sum_sent_bidir_reverse')
   if a and b: up=mbps(a); down=mbps(b)
   else: error=error or 'unknown bidir summary format'
  retrans=sent.get('retransmits','')
 else:
- summ=end.get('sum') or recv or sent
+ summ=recv or end.get('sum') or sent
  if mode=='upload': up=mbps(summ)
  else: down=mbps(summ)
  loss=summ.get('lost_percent','')
