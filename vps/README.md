@@ -53,6 +53,17 @@ The default branch links **will not work until this feature is merged**. During 
 
 Never put API tokens or proxy passwords in command arguments. Browser screenshots are local artifacts, may show challenge/login pages and are never uploaded automatically.
 
+## Compare multiple VPS results
+
+Save local reports on each server with `--full --json=server-a.json` and `--full --json=server-b.json`, then copy them to your workstation securely and run:
+
+```bash
+python3 vps/compare.py server-a.json server-b.json
+python3 vps/compare.py --json server-a.json server-b.json > comparison.json
+```
+
+The comparator produces per-metric rankings only where at least two measurements exist. Missing data stay `n/a`; no composite quality or cleanliness score is invented. Before sharing reports, redact IPs, routes, private infrastructure identifiers and any browser screenshots.
+
 ## Report sections
 
 | Block | Scope |
