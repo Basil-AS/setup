@@ -4,6 +4,7 @@ HOSTS=(st.mtsws.net mskst.st.mtsws.net spbst.st.mtsws.net volst.st.mtsws.net yar
 NAMES=(Moscow Reutov Saint-Petersburg Vologda Yaroslavl Krasnodar Kazan Tyumen Norilsk Novosibirsk Irkutsk Yakutsk Vladivostok Sakhalin Kamchatka)
 ALL=0; FAMILY=both; DURATION=10; STREAMS=4; MODE=both; UDP=0; RATE=100M; OUT=""; CHECK=0; PORT=3333
 declare -a SELECT=()
+RETRIES=5; RETRY_DELAY=15
 usage() {
 cat <<'HELP'
 MTS regional iPerf3 benchmark (default: Moscow, IPv4+IPv6, TCP up/down)
@@ -18,6 +19,8 @@ Usage: bash iperf-mts.sh [--all] [--server CITY] [-4|-6] [-t N] [-P N]
   --bidir           Simultaneous TCP directions
   --udp             Also test UDP both directions
   --udp-rate RATE   UDP target per test (default 100M)
+  --retries N       Busy retries per test (default 5, max 20)
+  --retry-delay N   Initial busy cooldown in seconds (default 15, max 300)
   --precheck        Only probe TCP port
   -t, --time N      Duration per test (default 10, max 300)
   -P, --parallel N  Parallel TCP connections (default 4, max 32)
@@ -34,6 +37,8 @@ while (($#)); do
  -4|--ipv4) FAMILY=4;; -6|--ipv6) FAMILY=6;;
  --upload) MODE=upload;; --download) MODE=download;; --bidir) MODE=bidir;;
  --udp) UDP=1;; --udp-rate) (($#>1)) || die 'missing rate'; RATE=$2; shift;;
+ --retries) (($#>1)) || die 'missing retries'; RETRIES=$2; shift;;
+ --retry-delay) (($#>1)) || die 'missing retry delay'; RETRY_DELAY=$2; shift;;
  --precheck) CHECK=1;;
  -t|--time) (($#>1)) || die 'missing duration'; DURATION=$2; shift;;
  -P|--parallel) (($#>1)) || die 'missing streams'; STREAMS=$2; shift;;
@@ -43,7 +48,7 @@ while (($#)); do
  esac
  shift
 done
-for spec in "$DURATION:1:300" "$STREAMS:1:32" "$PORT:1:65535"; do
+for spec in "$DURATION:1:300" "$STREAMS:1:32" "$PORT:1:65535" "$RETRIES:0:20" "$RETRY_DELAY:1:300"; do
  IFS=: read -r n min max <<< "$spec"
  [[ $n =~ ^[0-9]+$ ]] && (( 10#$n >= min && 10#$n <= max )) || die "invalid numeric option: $n"
 done
@@ -56,7 +61,7 @@ if (("${#SELECT[@]}")); then
  for wanted in "${SELECT[@]}"; do
  found=0
  for i in "${!HOSTS[@]}"; do
- if [[ ${wanted,,} == "${NAMES[i],,}" || ${wanted,,} == "${HOSTS[i],,}" ]]; then
+ if [[ ( ${wanted,,} == spb && $i == 2 ) || ( ${wanted,,} == msk && $i == 0 ) || ${wanted,,} == "${NAMES[i],,}" || ${wanted,,} == "${HOSTS[i],,}" ]]; then
  seen=0; for j in "${INDEX[@]}"; do [[ $i == "$j" ]] && seen=1; done
  ((seen)) || INDEX+=("$i")
  found=1; break
@@ -79,7 +84,9 @@ echo 'city,hostname,ip_family,protocol,mode,status,upload_mbps,download_mbps,ret
 [[ -z $OUT ]] || mkdir -p -- "$OUT" || die 'output directory'
 echo "MTS iPerf3 | servers: ${#INDEX[@]} | IP: $FAMILY | $DURATION sec | TCP streams: $STREAMS"
 printf '%-20s %3s %-5s %-8s %-7s %10s %10s %8s\n' CITY IP PROTO MODE STATUS UP_Mbps DOWN_Mbps RETRANS
-failed=0; completed=0
+failed=0; completed=0; busy=0
+QUEUE=()
+declare -A READY=()
 for i in "${INDEX[@]}"; do
  city=${NAMES[i]}; host=${HOSTS[i]}
  for ip in "${FAMILIES[@]}"; do
@@ -108,14 +115,47 @@ PY
   for protocol in "${PROTOS[@]}"; do
    for mode in "${MODES[@]}"; do
     [[ $protocol == udp && $mode == bidir ]] && continue
+    QUEUE+=("$i $ip $protocol $mode 0")
+   done
+  done
+ done
+done
+while (("${#QUEUE[@]}")); do
+  selected=-1; earliest=2147483647
+  for q in "${!QUEUE[@]}"; do
+    read -r idx _ <<< "${QUEUE[q]}"
+    due=${READY[$idx]:-0}
+    if (( due <= SECONDS )); then selected=$q; break; fi
+    ((due<earliest)) && earliest=$due
+  done
+  if ((selected<0)); then
+    wait_for=$((earliest-SECONDS)); ((wait_for<1)) && wait_for=1
+    echo "Waiting ${wait_for}s for busy servers..."
+    sleep "$wait_for"
+    continue
+  fi
+  read -r i ip protocol mode attempt <<< "${QUEUE[selected]}"
+  unset 'QUEUE[selected]'
+  QUEUE=("${QUEUE[@]}")
+  city=${NAMES[i]}; host=${HOSTS[i]}
     args=(-c "$host" -p "$PORT" "-$ip" -t "$DURATION" -J --connect-timeout 3000)
     if [[ $protocol == tcp ]]; then args+=(-P "$STREAMS"); else args+=(-u -b "$RATE"); fi
     [[ $mode == download ]] && args+=(-R)
     [[ $mode == bidir ]] && args+=(--bidir)
     file="$WORK/${i}_${ip}_${protocol}_${mode}.json"
     err="$WORK/${i}_${ip}_${protocol}_${mode}.stderr"
-    if timeout --signal=TERM --kill-after=3 "$((DURATION+30))" iperf3 "${args[@]}" >"$file" 2>"$err"; then rc=0; else rc=$?; failed=$((failed+1)); fi
-    python3 - "$CSV" "$city" "$host" "$ip" "$protocol" "$mode" "$file" "$err" "$rc" <<'PY'
+    if timeout --signal=TERM --kill-after=3 "$((DURATION+30))" iperf3 "${args[@]}" >"$file" 2>"$err"; then rc=0; else rc=$?; fi
+    if grep -Eiq 'server is busy running a test|server is busy|server busy' "$file" "$err"; then
+      if (( attempt < RETRIES )); then
+        delay=$(( RETRY_DELAY * (attempt+1) )); ((delay>300)) && delay=300
+        READY[$i]=$((SECONDS+delay))
+        QUEUE+=("$i $ip $protocol $mode $((attempt+1))")
+        printf '%-20s %3s %-5s %-8s BUSY (retry %s/%s in >=%ss)\n' "$city" "$ip" "$protocol" "$mode" "$((attempt+1))" "$RETRIES" "$delay"
+        continue
+      fi
+      busy=$((busy+1))
+    fi
+    if python3 - "$CSV" "$city" "$host" "$ip" "$protocol" "$mode" "$file" "$err" "$rc" <<'PY'
 import csv,json,sys
 csvpath,city,host,ip,proto,mode,path,errpath,rc=sys.argv[1:]
 try: obj=json.load(open(path,encoding='utf-8'))
@@ -148,22 +188,22 @@ else:
  else: down=mbps(summ)
  loss=summ.get('lost_percent','')
  jitter=summ.get('jitter_ms','')
-status='FAIL' if error else 'OK'
+status='BUSY' if 'server is busy' in error.lower() or 'server busy' in error.lower() else ('FAIL' if error else 'OK')
 with open(csvpath,'a',newline='',encoding='utf-8') as f:
  csv.writer(f).writerow([city,host,ip,proto,mode,status,up,down,retrans,loss,jitter,error])
 print(f'{city[:20]:20} {ip:>3} {proto:5} {mode:8} {status:7} {str(up):>10} {str(down):>10} {str(retrans):>8}')
 if error: print('  error:',error)
 if proto=='udp' and not error: print('  loss:',loss,'%; jitter:',jitter,'ms')
+sys.exit(2 if status=='BUSY' else 1 if error else 0)
 PY
+    then :; else result=$?; if ((result==1)); then failed=$((failed+1)); fi; fi
     completed=$((completed+1))
     if [[ -n $OUT ]]; then
      cp -- "$file" "$OUT/${i}_${ip}_${protocol}_${mode}.json"
      cp -- "$err" "$OUT/${i}_${ip}_${protocol}_${mode}.stderr"
     fi
-   done
-  done
- done
+
 done
 if [[ -n $OUT ]]; then cp -- "$CSV" "$OUT/summary.csv"; echo "Saved: $OUT"; fi
-echo "Tests: $completed | Failed processes: $failed"
-((failed==0))
+echo "Tests: $completed | Failed: $failed | Still busy: $busy"
+((failed==0 && busy==0))
