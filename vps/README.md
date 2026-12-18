@@ -10,6 +10,16 @@ The standalone `vps/vps-audit.sh` entrypoint contains a Bash collector and a Pyt
 
 **Not implemented / not validated:** stable service-country parsers for experimental private endpoints; actual Google/Gemini/OpenAI/Claude model access; key-protected API evaluation; full RDAP/PeeringDB owner/prefix mapping; detailed IP risk factors; TCP/UDP iperf/WG/AWG end-to-end throughput; historical server comparison and defensible quality score. No claim of geo-unlock should be based on HTTP status alone.
 
+## Run the existing preview branch
+
+The actual entrypoint already exists in `feat/vps-audit`. This preview URL works before the PR is merged:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/feat/vps-audit/vps/vps-audit.sh | bash -s -- --quick
+```
+
+This executes remotely fetched code on your server. To review before execution, download it into a temporary file with `curl -fsSL ... -o /tmp/vps-audit.sh` and inspect the contents. Prefer pinning a specific reviewed commit SHA for reproducibility.
+
 ## One-command launch
 
 After the pull request is merged into `main`:
