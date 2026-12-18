@@ -2,18 +2,43 @@
 # VPS Audit: bounded, read-only-first Linux VPS inspection.
 set -u
 export LC_ALL=C
-mode=quick; json=
-for x in "$@"; do case "$x" in
---quick) mode=quick;; --full) mode=full;;
---json=*) json=$(printf %s "$x" | cut -d= -f2-);;
---no-color) :;; --help|-h) echo "Usage: bash vps-audit.sh [--quick|--full] [--json=FILE]"; exit 0;;
-*) echo "Unknown argument: $x" >&2; exit 2;; esac; done
+mode=quick; json=; family=; bind=; proxy=; browser=0; browser_dir=
+while [ "$#" -gt 0 ]; do
+ x=$1; shift
+ case "$x" in
+ --quick) mode=quick;; --full) mode=full;;
+ --json) json=-;; --json=*) json=$(printf %s "$x" | cut -d= -f2-);;
+ --ipv4) family=4;; --ipv6) family=6;;
+ --interface=*) bind=$(printf %s "$x" | cut -d= -f2-);;
+ --interface) [ "$#" -gt 0 ] || exit 2; bind=$1; shift;;
+ --proxy=*) proxy=$(printf %s "$x" | cut -d= -f2-);;
+ --proxy) [ "$#" -gt 0 ] || exit 2; proxy=$1; shift;;
+ --browser) browser=1;; --browser-dir=*) browser_dir=$(printf %s "$x" | cut -d= -f2-); browser=1;;
+ --no-color) NO_COLOR=1;;
+ --help|-h) echo "Usage: bash vps-audit.sh [--quick|--full] [--json[=FILE]] [--ipv4|--ipv6] [--interface IFACE_OR_IP] [--proxy socks5h://HOST:PORT] [--browser] [--browser-dir=PATH]"; exit 0;;
+ *) echo "Unknown argument: $x" >&2; exit 2;;
+ esac
+done
+if [ -n "$proxy" ] && [[ "$proxy" != socks5h://* && "$proxy" != socks5://* ]]; then
+ echo "Only SOCKS5 URLs are supported" >&2; exit 2
+fi
+if [[ "$proxy" == *"@"* ]]; then echo "Do not pass proxy credentials in CLI arguments" >&2; exit 2; fi
+if [ "$json" = "-" ] && ! command -v python3 >/dev/null 2>&1; then
+ echo "--json needs python3" >&2; exit 3
+fi
+if [ "$json" = "-" ]; then exec 3>&1; exec 1>&2; fi
+families=(4 6); [ -n "$family" ] && families=("$family")
+curlopts=()
+[ -n "$bind" ] && curlopts+=(--interface "$bind")
+[ -n "$proxy" ] && curlopts+=(--proxy "$proxy")
+curl_probe(){ command curl "${curlopts[@]}" "$@"; }
+selected(){ [ -z "$family" ] || [ "$family" = "$1" ]; }
 has(){ command -v "$1" >/dev/null 2>&1; }
 headr(){ printf '\n[%s] %s\n' "$1" "$2"; }
 row(){ printf '  %-25s %s\n' "$1" "$2"; }
 sys(){ sysctl -n "$1" 2>/dev/null || echo unknown; }
 mod(){ if [ -d "/sys/module/$1" ]; then echo loaded; elif has modinfo && modinfo "$1" >/dev/null 2>&1; then echo available; else echo 'not detected'; fi; }
-ipcheck(){ curl "-$1" -fsSL --connect-timeout 3 --max-time 6 "https://api$1.ipify.org" 2>/dev/null | tr -d '\r\n' || true; }
+ipcheck(){ curl_probe "-$1" -fsSL --connect-timeout 3 --max-time 6 "https://api$1.ipify.org" 2>/dev/null | tr -d '\r\n' || true; }
 valid(){ if [ "$1" = 4 ]; then [[ "$2" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; else [[ "$2" == *:* ]]; fi; }
 tmp=$(mktemp); trap 'rm -f -- "$tmp"' EXIT
 rec(){ printf '%s\t%s\n' "$1" "$2" >> "$tmp"; }
@@ -72,14 +97,14 @@ if [ "$mode" = full ] && has sysbench; then
  done
 fi
 headr 05 'IPv4 / IPv6 / GEO'
-for family in 4 6; do
+for family in "${families[@]}"; do
  addr=$(ipcheck "$family")
  if valid "$family" "$addr"; then
   row "IPv$family outbound" "$addr"; rec "ipv$family" "$addr"
-  geo=$(curl "-$family" -fsSL --connect-timeout 3 --max-time 6 https://ipinfo.io/country 2>/dev/null | tr -d '\r\n' || true)
+  geo=$(curl_probe "-$family" -fsSL --connect-timeout 3 --max-time 6 https://ipinfo.io/country 2>/dev/null | tr -d '\r\n' || true)
   row "IPv$family IPinfo country" "$geo"; rec "country_$family" "$geo"
   if has jq; then
-   info=$(curl "-$family" -fsSL --max-time 7 "https://ipwho.is/$addr" 2>/dev/null || true)
+   info=$(curl_probe "-$family" -fsSL --max-time 7 "https://ipwho.is/$addr" 2>/dev/null || true)
    cc=$(printf %s "$info" | jq -r 'if .success == true then .country_code else empty end' 2>/dev/null)
    asn=$(printf %s "$info" | jq -r 'if .success == true then (.connection.asn|tostring) else empty end' 2>/dev/null)
    row "IPv$family ipwho.is country" "$cc"; row "IPv$family ASN" "$asn"
@@ -92,13 +117,13 @@ for family in 4 6; do
   row "IPv$family route" "$route"
  fi
 done
-if has ip && has curl; then
+if selected 6 && [ -z "$proxy" ] && has ip && has curl; then
  sources=$(ip -6 -o addr show scope global 2>/dev/null | awk '$2 != "lo" && $4 !~ /^fc|^fd/ {sub(/\/.*/,"",$4);print $4}' | head -6)
  if [ -n "$sources" ]; then
   row 'IPv6 sources' 'checking each address separately'
   while IFS= read -r src; do
-   observed=$(curl -6 --interface "$src" -fsSL --connect-timeout 2 --max-time 4 https://api6.ipify.org 2>/dev/null || true)
-   verdict=unreachable; [ "$observed" = "$src" ] && verdict=reachable
+   observed=$(command curl -6 --interface "$src" -fsSL --connect-timeout 2 --max-time 4 https://api6.ipify.org 2>/dev/null || true)
+   verdict="failed_or_unknown"; [ "$observed" = "$src" ] && verdict=reachable
    row "  $src" "$verdict"; rec ipv6_source "$src:$verdict"
   done <<< "$sources"
  fi
@@ -107,15 +132,17 @@ headr 06 'NETWORK / THROUGHPUT'
 if has ping; then
  for target in '4 1.1.1.1' '4 8.8.8.8' '6 2606:4700:4700::1111'; do
   read -r fam host <<< "$target"
-  result=$(ping "-$fam" -n -c 3 -W 1 -w 4 "$host" 2>/dev/null || true)
+  selected "$fam" || continue
+  pingbind=(); [ -n "$bind" ] && pingbind=(-I "$bind")
+  result=$(ping "-$fam" "${pingbind[@]}" -n -c 3 -W 1 -w 4 "$host" 2>/dev/null || true)
   loss=$(awk '/packet loss/{for(i=1;i<=NF;i++) if($i=="packet") print $(i-1)}' <<< "$result" | tail -1)
   avg=$(awk -F/ '/^rtt|^round-trip/ {print $5}' <<< "$result")
   row "IPv$fam $host" "loss $(test -n "$loss" && echo "$loss" || echo unknown); RTT $(test -n "$avg" && echo "$avg" || echo unknown) ms"
  done
 fi
 if [ "$mode" = full ] && has curl; then
- for fam in 4 6; do
-  result=$(curl "-$fam" -fsS --max-time 15 -o /dev/null -w '%{http_code} %{speed_download}' 'https://speed.cloudflare.com/__down?bytes=25000000' 2>/dev/null || true)
+ for fam in "${families[@]}"; do
+  result=$(curl_probe "-$fam" -fsS --max-time 15 -o /dev/null -w '%{http_code} %{speed_download}' 'https://speed.cloudflare.com/__down?bytes=25000000' 2>/dev/null || true)
   read -r status speed <<< "$result"
   if [ "$status" = 200 ] && [ -n "$speed" ]; then
    mbps=$(awk -v v="$speed" 'BEGIN{printf "%.1f",v*8/1000000}')
@@ -124,27 +151,59 @@ if [ "$mode" = full ] && has curl; then
  done
 else row Bandwidth 'skipped (--full)'; fi
 headr 07 'IP REPUTATION / SERVICES'
+if [ -n "$proxy" ]; then row Proxy "SOCKS5: target IP family may be selected by proxy"; rec proxy_family "unverified"; fi
+if [ -n "$bind" ]; then row Interface "selected (local routing must support binding)"; fi
 row 'IP risk verdict' 'unknown; do not infer cleanliness from a single source'
+if [ "$mode" = full ] && has getent && selected 4 && [ -z "$proxy" ]; then
+ addr=$(ipcheck 4)
+ if valid 4 "$addr"; then
+  reverse=$(awk -F. '{print $4"."$3"."$2"."$1}' <<< "$addr")
+  for zone in zen.spamhaus.org bl.spamcop.net; do
+   answer=$(getent ahostsv4 "$reverse.$zone" 2>/dev/null | awk '{print $1}' | sort -u | paste -sd, -)
+   verdict=unknown
+   if [[ "$answer" == *127.255.255.* ]]; then verdict=resolver_error
+   elif [[ "$answer" == 127.0.0.* ]]; then verdict=listed
+   fi
+   row "DNSBL $zone" "$verdict (${answer:-no DNS answer})"
+   rec "dnsbl_$zone" "$verdict:$answer"
+  done
+ fi
+fi
 if [ "$mode" = full ] && has curl; then
- for service in 'ChatGPT|https://chatgpt.com/' 'Google|https://www.google.com/' 'YouTube|https://www.youtube.com/' 'Claude|https://claude.ai/'; do
+ for service in 'ChatGPT Web|https://chatgpt.com/' 'OpenAI API|https://api.openai.com/v1/models' 'Google Search|https://www.google.com/search?q=example' 'Google Accounts|https://accounts.google.com/' 'Gemini Web|https://gemini.google.com/app' 'Gemini API|https://generativelanguage.googleapis.com/v1beta/models' 'YouTube|https://www.youtube.com/' 'Claude Web|https://claude.ai/' 'Claude API|https://api.anthropic.com/v1/models'; do
   name=$(printf %s "$service" | cut -d'|' -f1); url=$(printf %s "$service" | cut -d'|' -f2)
-  for fam in 4 6; do
-   status=$(curl "-$fam" -L -sS --connect-timeout 3 --max-time 7 -o /dev/null -w '%{http_code}' "$url" 2>/dev/null || true)
+  for fam in "${families[@]}"; do
+   response=$(curl_probe "-$fam" -L -sS --connect-timeout 3 --max-time 7 -o /dev/null -w '%{http_code} %{url_effective}' "$url" 2>/dev/null || true)
+   read -r status finalurl <<< "$response"
    [[ "$status" =~ ^[1-5][0-9][0-9]$ ]] || status=unavailable
-   row "$name IPv$fam HTTP" "$status (not geo-unlock verdict)"
-   rec service_http "$name:$fam:$status"
+   if [ "$status" = unavailable ]; then verdict=network_error
+   elif [ "$status" = 401 ] || [ "$status" = 403 ]; then verdict=unknown_auth_or_policy
+   elif [ "$status" = 429 ]; then verdict=unknown_rate_limited
+   else verdict=unknown_http_reachable; fi
+   row "$name IPv$fam" "$status / $verdict (not model access)"
+   rec service_http "$name:$fam:$status:$verdict:$finalurl"
   done
  done
 else row 'Service checks' 'skipped (--full)'; fi
-headr 08 'FINAL SUMMARY'
+if [ "$browser" = 1 ]; then
+ headr 08 'BROWSER / SCREENSHOTS'
+ if ! has python3 || ! python3 -c 'import playwright.sync_api' >/dev/null 2>&1; then
+  row Browser "skipped: install Python Playwright and Chromium separately"
+  rec browser_status skipped_missing_playwright
+ else
+  row Browser "Playwright installed; screenshot runner not yet implemented"
+  rec browser_status skipped_not_implemented
+ fi
+fi
+headr 09 'FINAL SUMMARY'
 row 'WireGuard module' "$(mod wireguard)"
 row 'AmneziaWG module' "$(mod amneziawg)"
 row 'Quality score' 'not issued without comparable benchmarks'
 row 'Privacy' 'review outbound IP and route before sharing'
 if [ -n "$json" ]; then
- if [ -e "$json" ] || [ -L "$json" ]; then echo "Refusing to overwrite: $json" >&2; exit 1; fi
+ if [ "$json" != "-" ] && { [ -e "$json" ] || [ -L "$json" ]; }; then echo "Refusing to overwrite: $json" >&2; exit 1; fi
  if ! has python3; then echo 'JSON export requires python3' >&2; exit 3; fi
- python3 - "$tmp" "$json" "$mode" <<'PY'
+ python3 - "$tmp" "$json" "$mode" <<'PY' 1> >(if [ "$json" = "-" ]; then cat >&3; else cat; fi)
 import os,sys,json
 data={}
 with open(sys.argv[1]) as f:
@@ -155,8 +214,12 @@ with open(sys.argv[1]) as f:
     if not isinstance(data[k],list): data[k]=[data[k]]
     data[k].append(v)
    else: data[k]=v
-fd=os.open(sys.argv[2],os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
-with os.fdopen(fd,'w') as f: json.dump({'schema_version':1,'profile':sys.argv[3],'results':data},f,indent=2)
+obj={'schema_version':2,'profile':sys.argv[3],'results':data,'notes':['Unverified values are not zero','HTTP status does not establish model access','No service region can be inferred from CDN geography']}
+if sys.argv[2]=='-':
+ print(json.dumps(obj,indent=2))
+else:
+ fd=os.open(sys.argv[2],os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+ with os.fdopen(fd,'w') as f: json.dump(obj,f,indent=2)
 PY
- row JSON "$json"
+ if [ "$json" = "-" ]; then :; else row JSON "$json"; fi
 fi
