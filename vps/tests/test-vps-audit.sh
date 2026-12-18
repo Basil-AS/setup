@@ -22,11 +22,24 @@ python3 -m json.tool "$tmp/results.json" >/dev/null
 python3 - "$tmp/results.json" <<'PY'
 import json,sys
 report=json.load(open(sys.argv[1]))
-assert report['schema_version']==1
+assert report['schema_version']==2
 assert report['profile']=='quick'
 assert report['results']['ipv4']=='unavailable'
 PY
 if PATH="$tmp:$PATH" bash vps/vps-audit.sh --quick --json="$tmp/results.json" >/dev/null 2>&1; then
   echo 'FAIL: existing file overwritten'; exit 1
 fi
-echo 'PASS: syntax, flags, offline fallback, JSON, safe overwrite'
+PATH="$tmp:$PATH" bash vps/vps-audit.sh --quick --ipv6 --json > "$tmp/stdout.json" 2> "$tmp/stderr.txt"
+python3 - "$tmp/stdout.json" <<'PY'
+import json,sys
+report=json.load(open(sys.argv[1]))
+assert report['schema_version']==2
+assert 'ipv6' in report['results']
+assert 'ipv4' not in report['results']
+PY
+if LC_ALL=C grep -q 
+\033' "$tmp/stdout.json"; then echo 'FAIL: ANSI in JSON'; exit 1; fi
+if bash vps/vps-audit.sh --quick --proxy='socks5h://user:password@localhost:1080' >/dev/null 2>&1; then
+ echo 'FAIL: credential URL accepted'; exit 1
+fi
+echo 'PASS: syntax, flags, offline fallback, structured JSON stdout, IPv6 filter, safe overwrite'
