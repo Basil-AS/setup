@@ -191,8 +191,97 @@ if [ "$browser" = 1 ]; then
   row Browser "skipped: install Python Playwright and Chromium separately"
   rec browser_status skipped_missing_playwright
  else
-  row Browser "Playwright installed; screenshot runner not yet implemented"
-  rec browser_status skipped_not_implemented
+  [ -n "$browser_dir" ] || browser_dir="./vps-audit-screenshots"
+  if [ -e "$browser_dir" ] && [ ! -d "$browser_dir" ]; then
+   row Browser "skipped: output path is not a directory"
+   rec browser_status skipped_bad_path
+  else
+   (umask 077; mkdir -p -- "$browser_dir") || true
+   if [ -d "$browser_dir" ]; then
+    row Browser "isolated headless Chromium; IP family not verified"
+    python3 - "$browser_dir" "$proxy" <<'PY' | while IFS=
+headr 09 'FINAL SUMMARY'
+row 'WireGuard module' "$(mod wireguard)"
+row 'AmneziaWG module' "$(mod amneziawg)"
+row 'Quality score' 'not issued without comparable benchmarks'
+row 'Privacy' 'review outbound IP and route before sharing'
+if [ -n "$json" ]; then
+ if [ "$json" != "-" ] && { [ -e "$json" ] || [ -L "$json" ]; }; then echo "Refusing to overwrite: $json" >&2; exit 1; fi
+ if ! has python3; then echo 'JSON export requires python3' >&2; exit 3; fi
+ python3 - "$tmp" "$json" "$mode" <<'PY' 1> >(if [ "$json" = "-" ]; then cat >&3; else cat; fi)
+import os,sys,json
+data={}
+with open(sys.argv[1]) as f:
+ for line in f:
+  k,sep,v=line.rstrip('\n').partition('\t')
+  if sep:
+   if k in data:
+    if not isinstance(data[k],list): data[k]=[data[k]]
+    data[k].append(v)
+   else: data[k]=v
+obj={'schema_version':2,'profile':sys.argv[3],'results':data,'notes':['Unverified values are not zero','HTTP status does not establish model access','No service region can be inferred from CDN geography']}
+if sys.argv[2]=='-':
+ print(json.dumps(obj,indent=2))
+else:
+ fd=os.open(sys.argv[2],os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+ with os.fdopen(fd,'w') as f: json.dump(obj,f,indent=2)
+PY
+ if [ "$json" = "-" ]; then :; else row JSON "$json"; fi
+fi
+\t' read -r name status detail; do
+import sys
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+folder=Path(sys.argv[1])
+proxy=sys.argv[2]
+sites={
+ 'google':'https://www.google.com/',
+ 'youtube':'https://www.youtube.com/',
+ 'gemini':'https://gemini.google.com/app',
+ 'chatgpt':'https://chatgpt.com/',
+ 'claude':'https://claude.ai/'
+}
+with sync_playwright() as pw:
+ try:
+  kwargs={'headless':True}
+  if proxy: kwargs['proxy']={'server':proxy.replace('socks5h://','socks5://')}
+  browser=pw.chromium.launch(**kwargs)
+ except Exception as exc:
+  print('browser\tskipped\tChromium executable unavailable or launch failed',flush=True)
+  sys.exit(0)
+ try:
+  context=browser.new_context()
+  try:
+   for name,url in sites.items():
+    page=context.new_page()
+    try:
+     response=page.goto(url,wait_until='domcontentloaded',timeout=8000)
+     title=page.title()[:120]
+     url_final=page.url[:300]
+     code=response.status if response else 'none'
+     lowered=(title+' '+url_final).lower()
+     if any(x in lowered for x in ('captcha','challenge','verify you are human','just a moment')):
+      result='challenge'
+     elif 'accounts.google.com' in url_final or 'login' in url_final.lower():
+      result='auth_required'
+     else: result='unknown'
+     page.screenshot(path=str(folder/(name+'.png')),full_page=False,timeout=5000)
+     print(name+'\t'+result+'\thttp='+str(code)+' screenshot='+str(folder/(name+'.png')),flush=True)
+    except Exception as exc:
+     print(name+'\tunknown\tpage timeout/network error or screenshot failure',flush=True)
+    finally:
+     page.close()
+  finally: context.close()
+ finally: browser.close()
+PY
+     row "Browser $name" "$status: $detail"
+     rec "browser_$name" "$status:$detail"
+    done
+   else
+    row Browser "skipped: cannot create screenshot directory"
+    rec browser_status permission_denied
+   fi
+  fi
  fi
 fi
 headr 09 'FINAL SUMMARY'
