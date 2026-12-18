@@ -37,8 +37,7 @@ assert report['schema_version']==2
 assert 'ipv6' in report['results']
 assert 'ipv4' not in report['results']
 PY
-if LC_ALL=C grep -q 
-\033' "$tmp/stdout.json"; then echo 'FAIL: ANSI in JSON'; exit 1; fi
+if LC_ALL=C grep -Pq '\x1b' "$tmp/stdout.json"; then echo 'FAIL: ANSI in JSON'; exit 1; fi
 if bash vps/vps-audit.sh --quick --proxy='socks5h://user:password@localhost:1080' >/dev/null 2>&1; then
  echo 'FAIL: credential URL accepted'; exit 1
 fi
