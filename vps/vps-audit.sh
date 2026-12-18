@@ -127,7 +127,19 @@ for family in "${families[@]}"; do
    cc=$(printf %s "$info" | jq -r 'if .success == true then .country_code else empty end' 2>/dev/null)
    asn=$(printf %s "$info" | jq -r 'if .success == true then (.connection.asn|tostring) else empty end' 2>/dev/null)
    row "IPv$family ipwho.is country" "$cc"; row "IPv$family ASN" "$asn"
-   rec "asn_$family" "$asn"
+   rec "asn_$family" "$asn"; rec "country_ipwho_$family" "$cc"
+   if [ "$mode" = full ]; then
+    rdap=$(curl_probe "-$family" -fsSL --connect-timeout 3 --max-time 8 "https://rdap.org/ip/$addr" 2>/dev/null || true)
+    registry=$(printf %s "$rdap" | jq -r '.country // empty' 2>/dev/null)
+    network=$(printf %s "$rdap" | jq -r '.name // empty' 2>/dev/null)
+    startip=$(printf %s "$rdap" | jq -r '.startAddress // empty' 2>/dev/null)
+    endip=$(printf %s "$rdap" | jq -r '.endAddress // empty' 2>/dev/null)
+    row "IPv$family RDAP registry" "$registry / $network"
+    row "IPv$family RDAP range" "$startip - $endip"
+    rec "rdap_country_$family" "$registry"
+    rec "rdap_network_$family" "$network"
+    rec "rdap_range_$family" "$startip - $endip"
+   fi
   fi
  else row "IPv$family outbound" 'unavailable or probe failed'; rec "ipv$family" unavailable; fi
  if has ip; then
@@ -298,7 +310,9 @@ from datetime import datetime,timezone
 data={}
 checks=[]
 def source_for(k):
+ if k.startswith('country_ipwho_'): return 'https://ipwho.is/'
  if k.startswith('country_'): return 'https://ipinfo.io/country'
+ if k.startswith('rdap_'): return 'https://rdap.org/ip/'
  if k.startswith('asn_'): return 'https://ipwho.is/'
  if k.startswith('ipv6_source'): return 'https://api6.ipify.org'
  if k.startswith('ipv'): return 'https://api4.ipify.org / https://api6.ipify.org'
