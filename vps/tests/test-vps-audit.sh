@@ -41,4 +41,29 @@ if LC_ALL=C grep -Pq '\x1b' "$tmp/stdout.json"; then echo 'FAIL: ANSI in JSON'; 
 if bash vps/vps-audit.sh --quick --proxy='socks5h://user:password@localhost:1080' >/dev/null 2>&1; then
  echo 'FAIL: credential URL accepted'; exit 1
 fi
-echo 'PASS: syntax, flags, offline fallback, structured JSON stdout, IPv6 filter, safe overwrite'
+cat > "$tmp/ip" <<'STUB'
+#!/usr/bin/env bash
+if [ "$*" = "-6 -o addr show scope global" ]; then
+ printf '2: eth0 inet6 2001:db8::1/64 scope global\n'
+ printf '2: eth0 inet6 2001:db8::2/64 scope global\n'
+fi
+exit 0
+STUB
+cat > "$tmp/curl" <<'STUB'
+#!/usr/bin/env bash
+for arg in "$@"; do
+ [ "$arg" = "2001:db8::1" ] && { printf '2001:db8::1\n'; exit 0; }
+done
+exit 7
+STUB
+chmod +x "$tmp/ip" "$tmp/curl"
+PATH="$tmp:$PATH" bash vps/vps-audit.sh --ipv6 --quick --json > "$tmp/two-ipv6.json" 2> "$tmp/two-ipv6.log"
+python3 - "$tmp/two-ipv6.json" <<'PY'
+import json,sys
+report=json.load(open(sys.argv[1]))
+v=report['results']['ipv6_source']
+assert len(v)==2
+assert v[0]=='2001:db8::1:reachable'
+assert v[1]=='2001:db8::2:failed_or_unknown'
+PY
+echo 'PASS: syntax, flags, offline fallback, JSON, dual-source IPv6, safe overwrite'
