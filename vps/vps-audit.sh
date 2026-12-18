@@ -41,8 +41,8 @@ mod(){ if [ -d "/sys/module/$1" ]; then echo loaded; elif has modinfo && modinfo
 ipcheck(){ curl_probe "-$1" -fsSL --connect-timeout 3 --max-time 6 "https://api$1.ipify.org" 2>/dev/null | tr -d '\r\n' || true; }
 valid(){ if [ "$1" = 4 ]; then [[ "$2" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; else [[ "$2" == *:* ]]; fi; }
 tmp=$(mktemp); trap 'rm -f -- "$tmp"' EXIT
-rec(){ printf '%s\t%s\n' "$1" "$2" >> "$tmp"; }
-echo "VPS AUDIT 0.1.0 | $(date -u '+%F %T UTC') | $mode"
+rec(){ printf '%s\t%s\t%s\n' "$1" "$2" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >> "$tmp"; }
+echo "VPS AUDIT 0.2.0 | $(date -u '+%F %T UTC') | $mode"
 headr 01 'HARDWARE / HYPERVISOR'
 os=$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | tr -d '"' | head -1)
 cpu=$(sed -n 's/^model name[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -1)
@@ -209,22 +209,65 @@ if [ -n "$json" ]; then
  if [ "$json" != "-" ] && { [ -e "$json" ] || [ -L "$json" ]; }; then echo "Refusing to overwrite: $json" >&2; exit 1; fi
  if ! has python3; then echo 'JSON export requires python3' >&2; exit 3; fi
  python3 - "$tmp" "$json" "$mode" <<'PY' 1> >(if [ "$json" = "-" ]; then cat >&3; else cat; fi)
-import os,sys,json
+import os,sys,json,re
+from datetime import datetime,timezone
 data={}
+checks=[]
+def source_for(k):
+ if k.startswith('country_'): return 'https://ipinfo.io/country'
+ if k.startswith('asn_'): return 'https://ipwho.is/'
+ if k.startswith('ipv6_source'): return 'https://api6.ipify.org'
+ if k.startswith('ipv'): return 'https://api4.ipify.org / https://api6.ipify.org'
+ if k.startswith('dnsbl_'): return 'DNS DNSBL'
+ if k.startswith('service_http'): return 'HTTP probe (see value for URL)'
+ if k.startswith('module_'): return '/sys/module and modinfo'
+ if k.startswith('sysbench_'): return 'sysbench'
+ if k.startswith('aes-') or k.startswith('chacha20-'): return 'openssl speed'
+ if k=='disk': return 'fio'
+ return 'local system'
+def classify(k,v):
+ if k=='service_http': return 'unknown'
+ if v in ('unavailable','unknown','not detected',''): return 'unknown'
+ if v.startswith('skipped'): return 'skipped'
+ if v.startswith('failed_or_unknown') or v.endswith(':failed_or_unknown'): return 'unknown'
+ if k.startswith('dnsbl_'): return v.split(':',1)[0]
+ if k.startswith('module_') and v=='loaded': return 'enabled'
+ if k.startswith('module_') and v=='available': return 'available'
+ return 'available'
 with open(sys.argv[1]) as f:
  for line in f:
-  k,sep,v=line.rstrip('\n').partition('\t')
-  if sep:
-   if k in data:
-    if not isinstance(data[k],list): data[k]=[data[k]]
-    data[k].append(v)
-   else: data[k]=v
-obj={'schema_version':2,'profile':sys.argv[3],'results':data,'notes':['Unverified values are not zero','HTTP status does not establish model access','No service region can be inferred from CDN geography']}
+  fields=line.rstrip('\n').split('\t',2)
+  if len(fields)!=3: continue
+  k,v,checked=fields
+  if k in data:
+   if not isinstance(data[k],list): data[k]=[data[k]]
+   data[k].append(v)
+  else: data[k]=v
+  check={'id':k,'status':classify(k,v),'value':v or None,'source':source_for(k),'checked_at_utc':checked,'reason':None}
+  if k=='service_http':
+   parts=v.split(':',4)
+   if len(parts)==5:
+    name,family,code,verdict,url=parts
+    check.update({'service':name,'family':'IPv'+family,'http_status':int(code) if code.isdigit() else None,'url':url,'method':'GET','evidence':'HTTP status only','parser_version':'http-v1','result':verdict,'country':None,'observed_ip':None})
+    check['reason']='HTTP response does not prove service/model access or country'
+  if k=='ipv6_source':
+   check['reason']='This probes one explicit source; failure may be egress, endpoint or NAT'
+  checks.append(check)
+obj={
+ 'schema_version':2,
+ 'tool':{'name':'VPS Audit','version':'0.2.0'},
+ 'generated_at_utc':datetime.now(timezone.utc).isoformat(),
+ 'profile':sys.argv[3],
+ 'results':data,
+ 'checks':checks,
+ 'notes':['Unknown and unverified are not zero','HTTP status does not establish model access','CDN country is not user region','Kernel module visibility does not prove a working VPN tunnel']
+}
 if sys.argv[2]=='-':
- print(json.dumps(obj,indent=2))
+ print(json.dumps(obj,indent=2,ensure_ascii=False))
 else:
  fd=os.open(sys.argv[2],os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
- with os.fdopen(fd,'w') as f: json.dump(obj,f,indent=2)
+ with os.fdopen(fd,'w') as f: json.dump(obj,f,indent=2,ensure_ascii=False)
+
 PY
  if [ "$json" = "-" ]; then :; else row JSON "$json"; fi
 fi
