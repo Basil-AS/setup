@@ -1,6 +1,14 @@
-# VPS Audit — portable VPS assessment (preview)
+# VPS Audit — portable VPS assessment (development preview)
 
 A bounded Linux VPS diagnostic report for comparing hardware, VPN readiness, IP identity and network observations. The script is designed to be **read-only by default**, and is maintained separately from installation scripts.
+
+## Architecture and implementation status
+
+The standalone `vps/vps-audit.sh` entrypoint contains a Bash collector and a Python 3 JSON serializer. It does not import, overwrite or execute any existing system-configuration scripts. Probe concurrency is 1 (sequential) and requests have explicit timeouts. Its sources and limitations are shown in reports; the tool never publishes local reports automatically.
+
+**Implemented (preview):** quick/full, `--json` stdout, `--json=FILE`, IPv4/IPv6 family selection, interface binding, unauthenticated SOCKS5, current hypervisor/CPU/memory and limited kernel/VPN inventory, short crypto/disk benchmarks, DNSBL (unknown states respected), HTTP checks by service and family, per-source IPv6 egress, optional isolated Playwright screenshots. Structured JSON schema v2 has a per-check provenance list.
+
+**Not implemented / not validated:** stable service-country parsers for experimental private endpoints; actual Google/Gemini/OpenAI/Claude model access; key-protected API evaluation; full RDAP/PeeringDB owner/prefix mapping; detailed IP risk factors; TCP/UDP iperf/WG/AWG end-to-end throughput; historical server comparison and defensible quality score. No claim of geo-unlock should be based on HTTP status alone.
 
 ## One-command launch
 
@@ -23,9 +31,27 @@ curl -fL https://raw.githubusercontent.com/Basil-AS/setup/main/vps/vps-audit.sh 
 less /tmp/vps-audit.sh
 bash /tmp/vps-audit.sh --quick
 bash /tmp/vps-audit.sh --full --json=./vps-audit.json
+bash /tmp/vps-audit.sh --ipv6 --json > vps-ipv6.json
 ```
 
-The default branch links **will not work until this feature is merged**. During review, substitute `main` with `feat/vps-audit`.
+The default branch links **will not work until this feature is merged**. During review, substitute `main` with `feat/vps-audit`. Inspect the script before using `curl | bash`; a pipeline may mask download errors without `pipefail`.
+
+## Command-line options
+
+| Option | Meaning |
+|---|---|
+| `--quick` | Default, no benchmarks or configuration changes |
+| `--full` | Bounded local disk and CPU/crypto benchmarks and outbound network probes |
+| `--json` | Emit a JSON document only on stdout; diagnostics go to stderr (requires Python 3) |
+| `--json=FILE` | Private local JSON file, refuse overwrite |
+| `--ipv4`, `--ipv6` | Select one network family |
+| `--interface=IFACE_OR_IP` | Bind curl and ping to an interface or source address where supported |
+| `--proxy=socks5h://HOST:PORT` | Explicit unauthenticated SOCKS5; the remote proxy may resolve domains and choose the final IP family |
+| `--browser` | Optional isolated Playwright Chromium with local screenshots; does not certify source IP family |
+| `--browser-dir=PATH` | Local screenshot directory (opt-in) |
+| `--no-color` | Terminal output without styling |
+
+Never put API tokens or proxy passwords in command arguments. Browser screenshots are local artifacts, may show challenge/login pages and are never uploaded automatically.
 
 ## Report sections
 
@@ -42,15 +68,15 @@ The default branch links **will not work until this feature is merged**. During 
 
 Run `--quick` for low-overhead information; `--full` performs optional bounded tests. No automatic dependency installation or firewall/routing changes. For full diagnostics on Debian/Ubuntu, optional tools include `curl openssl sysbench fio jq iproute2 iputils-ping kmod`.
 
-`--json=FILE` writes a local JSON report with restrictive permissions (Python 3 required) and refuses overwriting an existing file.
+`--json=FILE` writes a local JSON report with restrictive permissions (Python 3 required) and refuses overwriting an existing file. `--json` emits schema v2 as stdout JSON, with records under `checks[]` containing ID, source, UTC timestamp, status and available evidence. Basic `results` values remain as a compatibility summary.
 
 ## Interpretation and limitations
 
 - CPU model and DDR exposed to a guest **are not proof of actual hypervisor hardware**. Virtual disk rotational flags and QEMU model names do not prove HDD vs SSD/NVMe.
 - `loaded`, `available` and `not detected` describe visibility; these do **not** certify VPN connectivity or kernel crypto implementation.
 - OpenSSL numbers are one-process, user-space library results; they **do not equal** WireGuard or AmneziaWG throughput.
-- DNSBL coverage, RDAP/PeeringDB and abuse-provider integrations, service-region verdicts, UDP throughput and cross-run comparison remain roadmap work. A generic HTTP 403 does **not** prove geo-blocking.
-- An IPv6 address may exist but fail egress. The check tries each global source separately. It does not repair network configuration.
+- DNSBL support is preliminary and does not infer a clean status from an empty or failed DNS lookup. RDAP/PeeringDB and abuse-provider integrations, service-region verdicts, UDP throughput and cross-run comparison remain roadmap work. A generic HTTP 403 does **not** prove geo-blocking.
+- An IPv6 address may exist but fail egress. The check tries each global source separately, but cannot distinguish every remote-service failure from a bad route. It does not repair network configuration.
 - Short burst tests against anycast endpoints do not establish sustained transit throughput, packet loss under load, or routes to a specific ISP.
 - Unsupported or missing data are not interpreted as zero or passed.
 
@@ -58,7 +84,7 @@ Run `--quick` for low-overhead information; `--full` performs optional bounded t
 
 No personal data is embedded in examples. The script does not read secrets or upload an audit report. External probes inherently expose the source address to the contacted services; review the requested endpoints before running.
 
-Full profile writes a **temporary 128 MiB scratch file**, runs a short disk test, and removes it. Running benchmarks on a busy server can affect production workloads. Keep results and private infrastructure information out of public commits, issue comments, screenshots and logs. Review all outputs before sharing.
+Full profile writes a **temporary 128 MiB scratch file** only if more than 300 MiB space is reported available, runs a short disk test, and removes it. Running benchmarks on a busy server can affect production workloads. Keep results and private infrastructure information out of public commits, issue comments, screenshots and logs. Review all outputs before sharing.
 
 ## Planned stages
 
