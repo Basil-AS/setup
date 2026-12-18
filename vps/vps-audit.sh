@@ -217,9 +217,25 @@ if [ "$mode" = full ] && has curl; then
   done
  done
 for fam in 4 6; do
-   selected "$fam" || continue
-   youtube=$(curl_probe "-$fam" -fsSL --compressed --max-time 9 --max-filesize 1500000 'https://www.youtube.com/' 2>/dev/null || true)
-   gl=$(printf '%s' "$youtube" | grep -oE '"INNERTUBE_CONTEXT_GL"[[:space:]]*:[[:space:]]*"[A-Z]{2}"' | head -1 | grep -oE '[A-Z]{2}"
+  selected "$fam" || continue
+  youtube=$(curl_probe "-$fam" -fsSL --compressed --max-time 9 --max-filesize 1500000 'https://www.youtube.com/' 2>/dev/null || true)
+  gl=$(printf '%s' "$youtube" | grep -oE '"INNERTUBE_CONTEXT_GL"[[:space:]]*:[[:space:]]*"[A-Z]{2}"' | head -1 | sed -E 's/.*"([A-Z]{2})"/\1/' || true)
+  if [[ "$gl" =~ ^[A-Z]{2}$ ]]; then
+   row "YouTube IPv$fam context GL" "$gl (page marker, not account country)"
+   rec "youtube_gl_$fam" "$gl"
+  else
+   row "YouTube IPv$fam context GL" 'unknown'
+   rec "youtube_gl_$fam" unknown
+  fi
+  trace=$(curl_probe "-$fam" -fsSL --max-time 7 "https://claude.ai/cdn-cgi/trace" 2>/dev/null || true)
+  edge_loc=$(printf '%s' "$trace" | awk -F= '/^loc=/{print $2;exit}')
+  edge_colo=$(printf '%s' "$trace" | awk -F= '/^colo=/{print $2;exit}')
+  [ -n "$edge_loc" ] || edge_loc=unknown
+  [ -n "$edge_colo" ] || edge_colo=unknown
+  row "Claude IPv$fam CF trace" "loc=$edge_loc; colo=$edge_colo (edge only)"
+  rec "cf_trace_$fam" "$edge_loc:$edge_colo"
+ done
+else row 'Service checks' 'skipped (--full)'; fi
 if [ "$browser" = 1 ]; then
  headr 08 'BROWSER / SCREENSHOTS'
  if ! has python3 || ! python3 -c 'import playwright.sync_api' >/dev/null 2>&1; then
