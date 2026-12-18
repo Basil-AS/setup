@@ -56,13 +56,23 @@ flags=" $(sed -n 's/^flags[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -1)
 features=
 for f in aes avx2 avx512f vaes vpclmulqdq sha_ni; do [[ "$flags" == *" $f "* ]] && features="$features$f "; done
 row 'CPU crypto instructions' "$features"
+row 'Uptime' "$(uptime -p 2>/dev/null || echo unknown)"
+row 'Architecture' "$(uname -m)"
+row 'Swap total' "$(awk '/SwapTotal:/ {printf "%.1f GiB", $2/1048576}' /proc/meminfo)"
+row 'CPU steal (cumulative)' "$(awk '/^cpu /{printf "%s ticks", $9}' /proc/stat)"
+if [ -r /sys/fs/cgroup/cpu.max ]; then row 'cgroup CPU max' "$(cat /sys/fs/cgroup/cpu.max)"; fi
+if [ -r /sys/fs/cgroup/memory.max ]; then row 'cgroup memory max' "$(cat /sys/fs/cgroup/memory.max)"; fi
+if [ -r /proc/self/status ]; then row 'Effective capabilities' "$(awk '/^CapEff:/ {print $2}' /proc/self/status) (hex mask)"; fi
 headr 02 'DISK / MEMORY'
 has lsblk && lsblk -dn -o NAME,SIZE,ROTA,MODEL 2>/dev/null | head -5 | sed 's/^/  /'
 df -hT / 2>/dev/null | tail -1 | awk '{printf "  Filesystem                %s, free %s\n",$2,$5}'
 has free && free -h | awk '/^Mem:/ {printf "  Available memory         %s\n",$7}'
 if [ "$mode" = full ]; then
  if has fio && has jq; then
-  root=$(mktemp -d /var/tmp/vps-audit.XXXXXXXX) || root=
+  available_kib=$(df -Pk /var/tmp 2>/dev/null | awk 'END {print $4}')
+  if [[ "$available_kib" =~ ^[0-9]+$ ]] && [ "$available_kib" -gt 300000 ]; then
+   root=$(mktemp -d /var/tmp/vps-audit.XXXXXXXX) || root=
+  else root=; row 'Disk 4K randrw 70/30' 'skipped: free space below 300 MiB'; fi
   if [ -n "$root" ]; then
    raw=$(fio --name=probe --filename="$root/data" --size=128M --rw=randrw --rwmixread=70 --bs=4k --direct=1 --ioengine=libaio --iodepth=16 --numjobs=1 --runtime=6 --time_based --group_reporting --eta=never --output-format=json 2>/dev/null || true)
    rm -rf -- "$root"
@@ -80,6 +90,15 @@ row 'IPv4 forwarding' "$(sys net.ipv4.ip_forward)"
 row 'IPv6 forwarding' "$(sys net.ipv6.conf.all.forwarding)"
 row BBR "$(sys net.ipv4.tcp_congestion_control)"
 row 'Socket max RX/TX' "$(sys net.core.rmem_max) / $(sys net.core.wmem_max) bytes"
+row 'TUN access (current UID)' "$(test -r /dev/net/tun && test -w /dev/net/tun && echo device_accessible || echo unknown_or_denied)"
+for tool in wg awg nft iptables ip6tables ip netns; do
+ if [ "$tool" = netns ]; then continue; fi
+ if has "$tool"; then state=available; else state=not_detected; fi
+ row "Tool $tool" "$state"; rec "tool_$tool" "$state"
+done
+if [ -e /proc/self/ns/net ]; then row 'Network namespace' available; fi
+row 'Available TCP CC' "$(sys net.ipv4.tcp_available_congestion_control)"
+row 'Default qdisc' "$(sys net.core.default_qdisc)"
 headr 04 'CPU / CRYPTO'
 has openssl && row OpenSSL "$(openssl version)"
 for algo in aes-128-gcm aes-256-gcm chacha20-poly1305; do
@@ -115,6 +134,7 @@ for family in "${families[@]}"; do
   target=1.1.1.1; [ "$family" = 6 ] && target=2606:4700:4700::1111
   route=$(ip "-$family" route get "$target" 2>/dev/null | head -1)
   row "IPv$family route" "$route"
+  rec "ipv${family}_route" "$route"
  fi
 done
 if selected 6 && [ -z "$proxy" ] && has ip && has curl; then
