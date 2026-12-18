@@ -1,0 +1,162 @@
+#!/usr/bin/env bash
+# VPS Audit: bounded, read-only-first Linux VPS inspection.
+set -u
+export LC_ALL=C
+mode=quick; json=
+for x in "$@"; do case "$x" in
+--quick) mode=quick;; --full) mode=full;;
+--json=*) json=$(printf %s "$x" | cut -d= -f2-);;
+--no-color) :;; --help|-h) echo "Usage: bash vps-audit.sh [--quick|--full] [--json=FILE]"; exit 0;;
+*) echo "Unknown argument: $x" >&2; exit 2;; esac; done
+has(){ command -v "$1" >/dev/null 2>&1; }
+headr(){ printf '\n[%s] %s\n' "$1" "$2"; }
+row(){ printf '  %-25s %s\n' "$1" "$2"; }
+sys(){ sysctl -n "$1" 2>/dev/null || echo unknown; }
+mod(){ if [ -d "/sys/module/$1" ]; then echo loaded; elif has modinfo && modinfo "$1" >/dev/null 2>&1; then echo available; else echo 'not detected'; fi; }
+ipcheck(){ curl "-$1" -fsSL --connect-timeout 3 --max-time 6 "https://api$1.ipify.org" 2>/dev/null | tr -d '\r\n' || true; }
+valid(){ if [ "$1" = 4 ]; then [[ "$2" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; else [[ "$2" == *:* ]]; fi; }
+tmp=$(mktemp); trap 'rm -f -- "$tmp"' EXIT
+rec(){ printf '%s\t%s\n' "$1" "$2" >> "$tmp"; }
+echo "VPS AUDIT 0.1.0 | $(date -u '+%F %T UTC') | $mode"
+headr 01 'HARDWARE / HYPERVISOR'
+os=$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | tr -d '"' | head -1)
+cpu=$(sed -n 's/^model name[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -1)
+virt=$(systemd-detect-virt 2>/dev/null || echo unknown)
+vcpu=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
+ram=$(awk '/MemTotal:/ {printf "%.1f GiB",$2/1048576}' /proc/meminfo)
+row OS "$os"; row Kernel "$(uname -r)"; row Hypervisor "$virt"
+row CPU "$cpu"; row vCPU "$vcpu"; row RAM "$ram"
+rec os "$os"; rec cpu "$cpu"; rec virt "$virt"; rec vcpu "$vcpu"
+flags=" $(sed -n 's/^flags[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -1) "
+features=
+for f in aes avx2 avx512f vaes vpclmulqdq sha_ni; do [[ "$flags" == *" $f "* ]] && features="$features$f "; done
+row 'CPU crypto instructions' "$features"
+headr 02 'DISK / MEMORY'
+has lsblk && lsblk -dn -o NAME,SIZE,ROTA,MODEL 2>/dev/null | head -5 | sed 's/^/  /'
+df -hT / 2>/dev/null | tail -1 | awk '{printf "  Filesystem                %s, free %s\n",$2,$5}'
+has free && free -h | awk '/^Mem:/ {printf "  Available memory         %s\n",$7}'
+if [ "$mode" = full ]; then
+ if has fio && has jq; then
+  root=$(mktemp -d /var/tmp/vps-audit.XXXXXXXX) || root=
+  if [ -n "$root" ]; then
+   raw=$(fio --name=probe --filename="$root/data" --size=128M --rw=randrw --rwmixread=70 --bs=4k --direct=1 --ioengine=libaio --iodepth=16 --numjobs=1 --runtime=6 --time_based --group_reporting --eta=never --output-format=json 2>/dev/null || true)
+   rm -rf -- "$root"
+   disk=$(printf %s "$raw" | jq -r 'if .jobs[0].error == 0 then "read " + (.jobs[0].read.iops|floor|tostring) + " / write " + (.jobs[0].write.iops|floor|tostring) + " IOPS" else empty end' 2>/dev/null)
+   row 'Disk 4K randrw 70/30' "$disk"; rec disk "$disk"
+  fi
+ else row 'Disk benchmark' 'fio/jq missing'; fi
+else row 'Disk benchmark' 'skipped (--full)'; fi
+headr 03 'VPN / KERNEL FEATURES'
+for m in wireguard amneziawg tun udp_tunnel ip6_udp_tunnel nf_tables nf_conntrack nf_nat tcp_bbr sch_fq sch_cake tls chacha20poly1305 libchacha20poly1305; do
+ status=$(mod "$m"); row "$m" "$status"; rec "module_$m" "$status"
+done
+row 'TUN character device' "$(test -c /dev/net/tun && echo present || echo unavailable)"
+row 'IPv4 forwarding' "$(sys net.ipv4.ip_forward)"
+row 'IPv6 forwarding' "$(sys net.ipv6.conf.all.forwarding)"
+row BBR "$(sys net.ipv4.tcp_congestion_control)"
+row 'Socket max RX/TX' "$(sys net.core.rmem_max) / $(sys net.core.wmem_max) bytes"
+headr 04 'CPU / CRYPTO'
+has openssl && row OpenSSL "$(openssl version)"
+for algo in aes-128-gcm aes-256-gcm chacha20-poly1305; do
+ if [ "$mode" = full ] && has openssl; then
+  raw=$(openssl speed -elapsed -seconds 2 -bytes 8192 -evp "$algo" -aead 2>/dev/null | tail -1)
+  if [[ "$raw" == *k ]]; then
+   speed=$(awk '{printf "%.0f",$NF/1000}' <<< "$raw"); row "$algo" "$speed MB/s"; rec "$algo" "$speed"
+  else row "$algo" unavailable; fi
+ else row "$algo" 'skipped (--full)'; fi
+done
+if [ "$mode" = full ] && has sysbench; then
+ for n in 1 "$vcpu"; do
+  eps=$(sysbench cpu --threads="$n" --time=4 --cpu-max-prime=20000 run 2>/dev/null | awk -F: '/events per second/ {gsub(/^ +/,"",$2);print $2}')
+  row "Sysbench $n thread(s)" "$eps events/s"; rec "sysbench_$n" "$eps"
+ done
+fi
+headr 05 'IPv4 / IPv6 / GEO'
+for family in 4 6; do
+ addr=$(ipcheck "$family")
+ if valid "$family" "$addr"; then
+  row "IPv$family outbound" "$addr"; rec "ipv$family" "$addr"
+  geo=$(curl "-$family" -fsSL --connect-timeout 3 --max-time 6 https://ipinfo.io/country 2>/dev/null | tr -d '\r\n' || true)
+  row "IPv$family IPinfo country" "$geo"; rec "country_$family" "$geo"
+  if has jq; then
+   info=$(curl "-$family" -fsSL --max-time 7 "https://ipwho.is/$addr" 2>/dev/null || true)
+   cc=$(printf %s "$info" | jq -r 'if .success == true then .country_code else empty end' 2>/dev/null)
+   asn=$(printf %s "$info" | jq -r 'if .success == true then (.connection.asn|tostring) else empty end' 2>/dev/null)
+   row "IPv$family ipwho.is country" "$cc"; row "IPv$family ASN" "$asn"
+   rec "asn_$family" "$asn"
+  fi
+ else row "IPv$family outbound" 'unavailable or probe failed'; rec "ipv$family" unavailable; fi
+ if has ip; then
+  target=1.1.1.1; [ "$family" = 6 ] && target=2606:4700:4700::1111
+  route=$(ip "-$family" route get "$target" 2>/dev/null | head -1)
+  row "IPv$family route" "$route"
+ fi
+done
+if has ip && has curl; then
+ sources=$(ip -6 -o addr show scope global 2>/dev/null | awk '$2 != "lo" && $4 !~ /^fc|^fd/ {sub(/\/.*/,"",$4);print $4}' | head -6)
+ if [ -n "$sources" ]; then
+  row 'IPv6 sources' 'checking each address separately'
+  while IFS= read -r src; do
+   observed=$(curl -6 --interface "$src" -fsSL --connect-timeout 2 --max-time 4 https://api6.ipify.org 2>/dev/null || true)
+   verdict=unreachable; [ "$observed" = "$src" ] && verdict=reachable
+   row "  $src" "$verdict"; rec ipv6_source "$src:$verdict"
+  done <<< "$sources"
+ fi
+fi
+headr 06 'NETWORK / THROUGHPUT'
+if has ping; then
+ for target in '4 1.1.1.1' '4 8.8.8.8' '6 2606:4700:4700::1111'; do
+  read -r fam host <<< "$target"
+  result=$(ping "-$fam" -n -c 3 -W 1 -w 4 "$host" 2>/dev/null || true)
+  loss=$(awk '/packet loss/{for(i=1;i<=NF;i++) if($i=="packet") print $(i-1)}' <<< "$result" | tail -1)
+  avg=$(awk -F/ '/^rtt|^round-trip/ {print $5}' <<< "$result")
+  row "IPv$fam $host" "loss $(test -n "$loss" && echo "$loss" || echo unknown); RTT $(test -n "$avg" && echo "$avg" || echo unknown) ms"
+ done
+fi
+if [ "$mode" = full ] && has curl; then
+ for fam in 4 6; do
+  result=$(curl "-$fam" -fsS --max-time 15 -o /dev/null -w '%{http_code} %{speed_download}' 'https://speed.cloudflare.com/__down?bytes=25000000' 2>/dev/null || true)
+  read -r status speed <<< "$result"
+  if [ "$status" = 200 ] && [ -n "$speed" ]; then
+   mbps=$(awk -v v="$speed" 'BEGIN{printf "%.1f",v*8/1000000}')
+   row "IPv$fam download" "$mbps Mbps / 25 MB"; rec "download_$fam" "$mbps"
+  else row "IPv$fam download" unavailable; fi
+ done
+else row Bandwidth 'skipped (--full)'; fi
+headr 07 'IP REPUTATION / SERVICES'
+row 'IP risk verdict' 'unknown; do not infer cleanliness from a single source'
+if [ "$mode" = full ] && has curl; then
+ for service in 'ChatGPT|https://chatgpt.com/' 'Google|https://www.google.com/' 'YouTube|https://www.youtube.com/' 'Claude|https://claude.ai/'; do
+  name=$(printf %s "$service" | cut -d'|' -f1); url=$(printf %s "$service" | cut -d'|' -f2)
+  for fam in 4 6; do
+   status=$(curl "-$fam" -L -sS --connect-timeout 3 --max-time 7 -o /dev/null -w '%{http_code}' "$url" 2>/dev/null || true)
+   [[ "$status" =~ ^[1-5][0-9][0-9]$ ]] || status=unavailable
+   row "$name IPv$fam HTTP" "$status (not geo-unlock verdict)"
+   rec service_http "$name:$fam:$status"
+  done
+ done
+else row 'Service checks' 'skipped (--full)'; fi
+headr 08 'FINAL SUMMARY'
+row 'WireGuard module' "$(mod wireguard)"
+row 'AmneziaWG module' "$(mod amneziawg)"
+row 'Quality score' 'not issued without comparable benchmarks'
+row 'Privacy' 'review outbound IP and route before sharing'
+if [ -n "$json" ]; then
+ if [ -e "$json" ] || [ -L "$json" ]; then echo "Refusing to overwrite: $json" >&2; exit 1; fi
+ if ! has python3; then echo 'JSON export requires python3' >&2; exit 3; fi
+ python3 - "$tmp" "$json" "$mode" <<'PY'
+import os,sys,json
+data={}
+with open(sys.argv[1]) as f:
+ for line in f:
+  k,sep,v=line.rstrip('\n').partition('\t')
+  if sep:
+   if k in data:
+    if not isinstance(data[k],list): data[k]=[data[k]]
+    data[k].append(v)
+   else: data[k]=v
+fd=os.open(sys.argv[2],os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
+with os.fdopen(fd,'w') as f: json.dump({'schema_version':1,'profile':sys.argv[3],'results':data},f,indent=2)
+PY
+ row JSON "$json"
+fi
