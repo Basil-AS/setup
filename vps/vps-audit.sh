@@ -208,18 +208,82 @@ else row 'Service checks' 'skipped (--full)'; fi
 if [ "$browser" = 1 ]; then
  headr 08 'BROWSER / SCREENSHOTS'
  if ! has python3 || ! python3 -c 'import playwright.sync_api' >/dev/null 2>&1; then
-  row Browser "skipped: install Python Playwright and Chromium separately"
+  row Browser 'skipped: Playwright Python module not available'
   rec browser_status skipped_missing_playwright
  else
   [ -n "$browser_dir" ] || browser_dir="./vps-audit-screenshots"
   if [ -e "$browser_dir" ] && [ ! -d "$browser_dir" ]; then
-   row Browser "skipped: output path is not a directory"
+   row Browser 'skipped: screenshot path is not a directory'
    rec browser_status skipped_bad_path
   else
    (umask 077; mkdir -p -- "$browser_dir") || true
    if [ -d "$browser_dir" ]; then
-    row Browser "isolated headless Chromium; IP family not verified"
-    python3 - "$browser_dir" "$proxy" <<'PY' | while IFS=
+    row Browser 'isolated Chromium context; IP family unverified'
+    browser_results=$(mktemp)
+    python3 - "$browser_dir" "$proxy" > "$browser_results" <<'PYBROWSER'
+import sys
+from pathlib import Path
+from playwright.sync_api import sync_playwright
+out=Path(sys.argv[1])
+proxy=sys.argv[2]
+sites=[
+ ('google','https://www.google.com/'),
+ ('youtube','https://www.youtube.com/'),
+ ('gemini','https://gemini.google.com/app'),
+ ('chatgpt','https://chatgpt.com/'),
+ ('claude','https://claude.ai/')
+]
+try:
+ with sync_playwright() as pw:
+  options={'headless':True}
+  if proxy:
+   options['proxy']={'server':proxy.replace('socks5h://','socks5://')}
+  try:
+   browser=pw.chromium.launch(**options)
+  except Exception:
+   print('browser|skipped|Chromium executable not installed')
+   sys.exit(0)
+  try:
+   context=browser.new_context()
+   try:
+    for name,url in sites:
+     page=context.new_page()
+     try:
+      res=page.goto(url,wait_until='domcontentloaded',timeout=8000)
+      title=page.title().lower()
+      final=page.url.lower()
+      status='unknown'
+      if any(marker in title+' '+final for marker in ('captcha','challenge','verify you are human','just a moment')):
+       status='challenge'
+      elif any(marker in final for marker in ('/login','/signin','accounts.google.com')):
+       status='auth_required'
+      page.screenshot(path=str(out/(name+'.png')),timeout=5000)
+      code=res.status if res else 'unknown'
+      print(name+'|'+status+'|HTTP='+str(code)+' screenshot='+name+'.png')
+     except Exception:
+      print(name+'|unknown|timeout or page/screenshot error')
+     finally:
+      page.close()
+   finally:
+    context.close()
+  finally:
+   browser.close()
+except Exception:
+ print('browser|unknown|browser run failed')
+PYBROWSER
+    while IFS='|' read -r name state details; do
+     [ -n "$name" ] || continue
+     row "Browser $name" "$state: $details"
+     rec "browser_$name" "$state:$details"
+    done < "$browser_results"
+    rm -f -- "$browser_results"
+   else
+    row Browser 'skipped: cannot create screenshot directory'
+    rec browser_status permission_denied
+   fi
+  fi
+ fi
+fi
 headr 09 'FINAL SUMMARY'
 row 'WireGuard module' "$(mod wireguard)"
 row 'AmneziaWG module' "$(mod amneziawg)"
