@@ -66,4 +66,24 @@ assert len(v)==2
 assert v[0]=='2001:db8::1:reachable'
 assert v[1]=='2001:db8::2:failed_or_unknown'
 PY
-echo 'PASS: syntax, flags, offline fallback, JSON, dual-source IPv6, safe overwrite'
+python3 - "$tmp" <<'PY'
+import json,sys
+from pathlib import Path
+out=Path(sys.argv[1])
+for label,cpu,aes in (('server-a',900,1200),('server-b',1100,800)):
+ (out/(label+'.json')).write_text(json.dumps({
+  'schema_version':2,
+  'results':{'sysbench_1':str(cpu),'aes-128-gcm':str(aes),'ipv4':'unavailable'}
+ }))
+PY
+python3 vps/compare.py --json "$tmp/server-a.json" "$tmp/server-b.json" > "$tmp/compare.json"
+python3 - "$tmp/compare.json" <<'PY'
+import json,sys
+x=json.load(open(sys.argv[1]))
+assert len(x['servers'])==2
+cpu=next(row for row in x['metrics'] if row['metric']=='CPU single')
+aes=next(row for row in x['metrics'] if row['metric']=='AES-128-GCM')
+assert cpu['best_indices']==[1]
+assert aes['best_indices']==[0]
+PY
+echo 'PASS: syntax, flags, offline fallback, JSON, IPv6, comparison, safe overwrite'
