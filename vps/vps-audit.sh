@@ -276,6 +276,10 @@ case "$mode" in
  full) grade='III ■■■□'; intensity='medium'; note_ru='Ограниченные CPU/диск/сеть';note_en='Bounded CPU/disk/network';;
  max) grade='IV  ■■■■'; intensity='high'; note_ru='Повышенная нагрузка и охват';note_en='Higher load and widest catalog';;
 esac
+fio_size=128M; fio_seconds=6; fio_min_kib=300000; bench_seconds=4; crypto_seconds=2; dl_bytes=25000000; up_mib=10
+if [ "$mode" = max ]; then
+ fio_size=256M; fio_seconds=10; fio_min_kib=450000; bench_seconds=8; crypto_seconds=4; dl_bytes=100000000; up_mib=20
+fi
 printf '\n%s  VPS AUDIT   v0.4.0%s\n' "$CY" "$R"
 printf '  %s%s%s  ·  %s  ·  %s  ·  IPv%s\n' "$B" "$grade" "$R" "$mode" "$(date -u '+%F %T UTC')" "${family_filter:-4+6}"
 if [ "$lang" = ru ]; then
@@ -335,11 +339,11 @@ row 'Тип накопителя' 'QEMU/VirtIO и ROTA не подтвержда
 if profile_heavy; then
  if has fio && has jq; then
   available_kib=$(df -Pk /var/tmp 2>/dev/null | awk 'END {print $4}')
-  if [[ "$available_kib" =~ ^[0-9]+$ ]] && [ "$available_kib" -gt 300000 ]; then
+  if [[ "$available_kib" =~ ^[0-9]+$ ]] && [ "$available_kib" -gt "$fio_min_kib" ]; then
    root=$(mktemp -d /var/tmp/vps-audit.XXXXXXXX) || root=
   else root=; row 'Disk 4K randrw 70/30' 'skipped: free space below 300 MiB'; fi
   if [ -n "$root" ]; then
-   raw=$(fio --name=probe --filename="$root/data" --size=128M --rw=randrw --rwmixread=70 --bs=4k --direct=1 --ioengine=libaio --iodepth=16 --numjobs=1 --runtime=6 --time_based --group_reporting --eta=never --output-format=json 2>/dev/null || true)
+   raw=$(fio --name=probe --filename="$root/data" --size="$fio_size" --rw=randrw --rwmixread=70 --bs=4k --direct=1 --ioengine=libaio --iodepth=16 --numjobs=1 --runtime="$fio_seconds" --time_based --group_reporting --eta=never --output-format=json 2>/dev/null || true)
    rm -rf -- "$root"
    disk=$(printf %s "$raw" | jq -r 'if .jobs[0].error == 0 then "read " + (.jobs[0].read.iops|floor|tostring) + " / write " + (.jobs[0].write.iops|floor|tostring) + " IOPS" else empty end' 2>/dev/null)
    row 'Disk 4K randrw 70/30' "$disk"; rec disk "$disk"
@@ -411,7 +415,7 @@ headr 04 'CPU / CRYPTO'
 has openssl && row OpenSSL "$(openssl version)"
 for algo in aes-128-gcm aes-256-gcm chacha20-poly1305; do
  if profile_heavy && has openssl; then
-  raw=$(openssl speed -elapsed -seconds 2 -bytes 8192 -evp "$algo" -aead 2>/dev/null | tail -1)
+  raw=$(openssl speed -elapsed -seconds "$crypto_seconds" -bytes 8192 -evp "$algo" -aead 2>/dev/null | tail -1)
   if [[ "$raw" == *k ]]; then
    speed=$(awk '{printf "%.0f",$NF/1000}' <<< "$raw"); row "$algo" "$speed MB/s"; rec "$algo" "$speed"
   else row "$algo" unavailable; fi
@@ -420,7 +424,7 @@ done
 if profile_heavy && has sysbench; then
  cpu_threads=(1); [ "$vcpu" != 1 ] && cpu_threads+=("$vcpu")
  for n in "${cpu_threads[@]}"; do
-  eps=$(sysbench cpu --threads="$n" --time=4 --cpu-max-prime=20000 run 2>/dev/null | awk -F: '/events per second/ {gsub(/^ +/,"",$2);print $2}')
+  eps=$(sysbench cpu --threads="$n" --time="$bench_seconds" --cpu-max-prime=20000 run 2>/dev/null | awk -F: '/events per second/ {gsub(/^ +/,"",$2);print $2}')
   row "Sysbench $n thread(s)" "$eps events/s"; rec "sysbench_$n" "$eps"
  done
 fi
@@ -539,7 +543,7 @@ if has ping; then
 fi
 if profile_heavy && has curl; then
  for fam in "${families[@]}"; do
-  result=$(curl_probe "-$fam" -fsS --max-time 15 -o /dev/null -w '%{http_code} %{speed_download}' 'https://speed.cloudflare.com/__down?bytes=25000000' 2>/dev/null || true)
+  result=$(curl_probe "-$fam" -fsS --max-time 15 -o /dev/null -w '%{http_code} %{speed_download}' 'https://speed.cloudflare.com/__down?bytes=$dl_bytes' 2>/dev/null || true)
   read -r status speed <<< "$result"
   if [ "$status" = 200 ] && [ -n "$speed" ]; then
    mbps=$(awk -v v="$speed" 'BEGIN{printf "%.1f",v*8/1000000}')
@@ -549,7 +553,7 @@ if profile_heavy && has curl; then
 if has mktemp && has curl; then
   payload=$(mktemp /var/tmp/vps-audit-upload.XXXXXXXX) || payload=
   if [ -n "$payload" ]; then
-   if dd if=/dev/urandom of="$payload" bs=1M count=10 status=none 2>/dev/null; then
+   if dd if=/dev/urandom of="$payload" bs=1M count="$up_mib" status=none 2>/dev/null; then
     for fam in 4 6; do
      selected "$fam" || continue
      answer=$(curl_probe "-$fam" -sS --connect-timeout 4 --max-time 20 -o /dev/null \
