@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -63,6 +64,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reports", nargs="+", type=Path, help="Local VPS Audit JSON reports")
     parser.add_argument("--json", action="store_true", help="Machine-readable comparison output")
+    parser.add_argument("--lang", choices=("ru", "en"), default="ru", help="Terminal language")
+    parser.add_argument("--no-color", action="store_true", help="Disable ANSI styling")
     args = parser.parse_args()
     if len(args.reports) < 2:
         parser.error("at least two reports are required")
@@ -100,24 +103,44 @@ def main() -> int:
         }, indent=2))
         return 0
 
-    name_width = 23
-    col_width = 23
-    print("VPS AUDIT — COMPARISON (local JSON)")
-    print("Only measured values are ranked. Missing != zero. No global rating.")
-    print("".ljust(name_width) + "".join(name[:col_width].ljust(col_width) for name, _ in reports))
-    print("-" * (name_width + col_width * len(reports)))
+    ru = args.lang == "ru"
+    colors = sys.stdout.isatty() and not args.no_color and "NO_COLOR" not in os.environ
+    cyan, green, reset = ("\x1b[1;36m", "\x1b[1;32m", "\x1b[0m") if colors else ("", "", "")
+    translated = {
+        "CPU single": "CPU, одно ядро",
+        "AES-128-GCM": "AES-128-GCM",
+        "AES-256-GCM": "AES-256-GCM",
+        "ChaCha20-Poly1305": "ChaCha20-Poly1305",
+        "IPv4 download": "Загрузка IPv4",
+        "IPv6 download": "Загрузка IPv6",
+        "Disk 4K read": "Диск 4K, чтение",
+        "Disk 4K write": "Диск 4K, запись",
+    }
+    name_width = 26
+    col_width = 24
+    print(f"{cyan}━━ VPS AUDIT ━━ " + ("СРАВНЕНИЕ VPS" if ru else "VPS COMPARISON") + f"{reset}")
+    print("Сравниваем только измерения · нет данных ≠ ноль · общего балла нет." if ru
+          else "Only measured values are ranked. Missing != zero. No global rating.")
+    print("".ljust(name_width) + "".join(name[:col_width - 1].ljust(col_width) for name, _ in reports))
+    print("─" * (name_width + col_width * len(reports)))
     for row in values:
         parts = []
         for i, value in enumerate(row["values"]):
             if value is None:
-                cell = "n/a"
+                cell = "нет данных" if ru else "n/a"
+                parts.append(cell[:col_width - 1].ljust(col_width))
             else:
                 cell = f"{value:,.1f} {row['unit']}"
                 if i in row["best_indices"]:
-                    cell += " *"
-            parts.append(cell[:col_width - 1].ljust(col_width))
-        print(row["metric"][:name_width - 1].ljust(name_width) + "".join(parts))
-    print("\n* highest measured result in this row, not a quality verdict")
+                    cell += " ★"
+                    cell = green + cell.ljust(col_width) + reset
+                else:
+                    cell = cell[:col_width - 1].ljust(col_width)
+                parts.append(cell)
+        label = translated.get(row["metric"], row["metric"]) if ru else row["metric"]
+        print(label[:name_width - 1].ljust(name_width) + "".join(parts))
+    print("\n★ Лучший измеренный результат в строке, не общая оценка качества." if ru
+          else "\n★ Highest measured result in a row, not a quality verdict.")
     return 0
 
 
