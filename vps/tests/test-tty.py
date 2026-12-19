@@ -49,7 +49,7 @@ def run():
         os.write(fd, b"2\n")
         until(b"02 / IP FAMILY")
         os.write(fd, b"1\n")
-        until(b"03 / SERVICES")
+        until("03 / СЕРВИСЫ".encode())
         os.write(fd, b"4\n")
         until(b"05 /")
         os.write(fd, b"2\n")
