@@ -120,4 +120,25 @@ PATH="$tmp:$PATH" TRACE_PING="$tmp/ping-full" bash vps/vps-audit.sh --full --ipv
 if [ "$(grep -c 'Sysbench 1 thread(s)' "$tmp/full.txt")" != 1 ]; then
  echo 'FAIL: duplicate sysbench when vCPU = 1'; exit 1
 fi
-echo 'PASS: syntax, Russian UI, JSON, IPv4/IPv6 ping, single-vCPU, two-source IPv6, comparison'
+cat > "$tmp/curl" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+ *'https://chatgpt.com/'*'http_code'*) printf '403 https://chatgpt.com/';;
+ *) exit 7;;
+esac
+STUB
+chmod +x "$tmp/curl"
+PATH="$tmp:$PATH" bash vps/vps-audit.sh --quick --ipv4 --json > "$tmp/http403.json" 2> "$tmp/http403.log"
+python3 - "$tmp/http403.json" <<'PY'
+import json,sys
+report=json.load(open(sys.argv[1]))
+hits=[c for c in report['checks'] if c['id']=='service_http' and c.get('service')=='ChatGPT Web']
+assert len(hits)==1
+assert hits[0]['http_status']==403
+assert hits[0]['country'] is None
+assert hits[0]['result']=='unknown_auth_or_policy'
+assert hits[0]['status']=='unknown'
+assert report['summary']['model_access_verified'] is False
+PY
+if LC_ALL=C grep -Pq '\x1b' "$tmp/http403.json"; then echo 'FAIL: ANSI in JSON'; exit 1; fi
+echo 'PASS: syntax, Russian UI, JSON, IPv4/IPv6, single-vCPU, 403 unknown, comparison'
