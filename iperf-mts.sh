@@ -21,10 +21,12 @@ import statistics
 import subprocess
 import sys
 import time
+import textwrap
+import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 
-VERSION = "2.0.0"
+VERSION = "2.0.1"
 SERVERS = [
     ("msk", "Москва", "st.mtsws.net", "Moscow", "433st.st.mtsws.net", "speedtest.mtu.ru", "librarian.comstar.ru", "vologdast.st.mtsws.net", "novosibirskst.st.mtsws.net"),
     ("reutov", "Реутов", "mskst.st.mtsws.net", "Reutov"),
@@ -55,20 +57,108 @@ FIELDS = ["city", "hostname", "ip_family", "address", "protocol", "mode", "strea
           "udp_jitter_ms", "rtt_ms", "local_cpu_percent", "remote_cpu_percent",
           "test_seconds", "error"]
 COLOR = False
+WIDTH = 79
 
 def paint(s, code):
     return "\033[" + code + "m" + s + "\033[0m" if COLOR else s
 
-def line():
-    print(paint("─" * 80, "90"), flush=True)
+def visible_width(value):
+    return sum(0 if unicodedata.combining(c) else 2 if unicodedata.east_asian_width(c) in ("W", "F") else 1 for c in value)
+
+def pad(value, width, align="left"):
+    spaces = " " * max(0, width-visible_width(value))
+    return spaces+value if align == "right" else value+spaces
+
+def compact_city(name, width):
+    aliases = {"Петропавловск-Камчатский":"П.-Камчатский","Санкт-Петербург":"С.-Петербург", "Южно-Сахалинск":"Ю.-Сахалинск"}
+    return aliases.get(name,name) if visible_width(name)>width else name
+
+def wrap_cell(value, width):
+    """Wrap without dropping long addresses or status text."""
+    parts, part = [], ""
+    for c in str(value):
+        if c == "\n":
+            parts.append(part)
+            part = ""
+        elif visible_width(part+c) > width and part:
+            parts.append(part)
+            part = c
+        else:
+            part += c
+    parts.append(part)
+    return parts
+
+def line(width=None):
+    print(paint("─" * (width or WIDTH), "90"), flush=True)
 
 def section(title):
     print()
     print(paint(title, "1;36"))
     line()
 
+def status_cell(status):
+    return (ST.get(status, status) if status else "—", PALETTE.get(status, "90"))
+
 def status_text(status):
-    return paint(ST.get(status, status), PALETTE.get(status, "0"))
+    return paint(*status_cell(status))
+
+class Table:
+    """Fixed columns with terminal-width-aware wrapping; ANSI applied after padding."""
+    def __init__(self, headers, ideal, minimum, right=(), width=None):
+        self.headers = headers
+        self.widths = list(ideal)
+        self.right = set(right)
+        self.limit = WIDTH if width is None else width
+        self.separator = " │ "
+        sep_width = visible_width(self.separator)*(len(headers)-1)
+        self.vertical = sum(minimum)+sep_width > self.limit
+        while not self.vertical and sum(self.widths)+sep_width > self.limit:
+            pos = max(range(len(headers)), key=lambda i:self.widths[i]-minimum[i])
+            self.widths[pos] -= 1
+        self.total = sum(self.widths)+sep_width
+
+    def rule(self):
+        if not self.vertical:
+            print(paint("─┼─".join("─"*w for w in self.widths), "90"), flush=True)
+
+    def start(self):
+        if not self.vertical:
+            self.row([(h,"1;36") for h in self.headers])
+            self.rule()
+
+    def row(self, cells):
+        values = [c if isinstance(c,tuple) else (str(c),"") for c in cells]
+        if self.vertical:
+            for header,(value,color) in zip(self.headers,values):
+                for i,chunk in enumerate(wrap_cell(header+": "+str(value), self.limit)):
+                    print(paint(chunk,color) if color else chunk, flush=True)
+            line(self.limit)
+            return
+        chunks = [wrap_cell(compact_city(value,w) if h in ("Город","Лучший регион") else value,w)
+                  for (value,_),w,h in zip(values,self.widths,self.headers)]
+        for idx in range(max(map(len,chunks))):
+            fields = []
+            for j,(parts,w,(_,color)) in enumerate(zip(chunks,self.widths,values)):
+                value = pad(parts[idx] if idx<len(parts) else "", w, "right" if j in self.right else "left")
+                fields.append(paint(value,color) if color else value)
+            print(paint(self.separator, "90").join(fields), flush=True)
+
+    def finish(self):
+        self.rule()
+
+def short_note(text, color=""):
+    for chunk in textwrap.wrap(text, width=max(10,WIDTH-2), break_long_words=True, break_on_hyphens=False) or [""]:
+        print("  "+(paint(chunk,color) if color else chunk), flush=True)
+
+def metric_cell(value, digits=1, color=""):
+    return (number(value,digits),color or ("90" if value is None else ""))
+
+def measurement_cell(row, key):
+    if not row:
+        return ("—", "90")
+    if row.get("status") != "OK":
+        return status_cell(row.get("status"))
+    return metric_cell(row.get(key),1,"32")
 
 def number(value, digits=1):
     if value is None:
@@ -197,13 +287,20 @@ def probe(addr, port, family):
 def ping(addr, family):
     if not shutil.which("ping"):
         return None, None
+    cmd = ["ping", f"-{family}", "-n", "-c", "3"]
+    if platform.system() == "Linux":
+        cmd += ["-W", "1", "-w", "4"]
+    cmd.append(addr)
     try:
-        p = output_of(["ping", f"-{family}", "-n", "-c", "3", addr], 5)
-        loss = re.search(r"([0-9.]+)% packet loss", p.stdout)
-        avg = re.search(r"(?:rtt|round-trip).*?=\s*[0-9.]+/([0-9.]+)/", p.stdout)
-        return float(avg[1]) if avg else None, float(loss[1]) if loss else None
-    except (OSError, subprocess.TimeoutExpired):
+        p = output_of(cmd, 6)
+        output = p.stdout
+    except subprocess.TimeoutExpired as e:
+        output = (e.stdout or b"").decode("utf-8","replace") if isinstance(e.stdout,bytes) else e.stdout or ""
+    except OSError:
         return None, None
+    loss = re.search(r"([0-9.]+)% packet loss", output)
+    avg = re.search(r"(?:rtt|round-trip).*?=\s*[0-9.]+/([0-9.]+)/", output)
+    return float(avg[1]) if avg else None, float(loss[1]) if loss else None
 
 def metric(d, key):
     value = d.get(key) if isinstance(d, dict) else None
@@ -338,7 +435,7 @@ def print_result(row):
     if row["status"] == "OK":
         for key, arrow in [("upload", "↑"), ("download", "↓")]:
             if row.get(key+"_mbps") is not None:
-                info.append(f"{arrow} {paint(rate(row[key+'_mbps']), '1;32')} Мбит/с")
+                info.append(f"{arrow} {rate(row[key+'_mbps'])} Мбит/с")
                 ret = row.get(key+"_retransmits")
                 if ret is not None:
                     info.append(f"повт. {number(ret, 0)}")
@@ -350,7 +447,7 @@ def print_result(row):
             info.append(f"RTT {number(row['rtt_ms'], 2)} мс")
     elif row.get("error"):
         info.append(str(row["error"]).replace("\n", " ")[:200])
-    print("  " + status_text(row["status"]) + ("  ·  " + "  ·  ".join(info) if info else ""), flush=True)
+    short_note(ST.get(row["status"],row["status"]) + ("  ·  " + "  ·  ".join(info) if info else ""), PALETTE.get(row["status"],""))
 
 def run_queue(tasks, a, runner, rows, clock=time.monotonic, sleep=time.sleep, on_result=None):
     ready = defaultdict(float)
@@ -363,13 +460,12 @@ def run_queue(tasks, a, runner, rows, clock=time.monotonic, sleep=time.sleep, on
         index = next((i for i, (t, _) in enumerate(queue) if ready[t["code"]] <= now), None)
         if index is None:
             wait = max(0.1, min(ready[t["code"]] for t, _ in queue)-now)
-            print(paint(f"  Все оставшиеся узлы на паузе, ожидание {math.ceil(wait)} с…", "33"), flush=True)
+            short_note(f"Все оставшиеся узлы на паузе, ожидание {math.ceil(wait)} с…", "33")
             sleep(wait)
             continue
         task, attempt = queue.pop(index)
         p = f" · {task['streams']} пот." if task["streams"] else ""
-        print(paint(f"[{done+1}/{total}] {task['city']} · IPv{task['ip_family']} · {task['protocol']} · {LABEL[task['mode']]}{p}", "1;36")
-              + (f" · попытка {attempt}" if attempt > 1 else ""), flush=True)
+        short_note(f"[{done+1}/{total}] {task['city']} · IPv{task['ip_family']} · {task['protocol']} · {LABEL[task['mode']]}{p}" + (f" · попытка {attempt}" if attempt > 1 else ""), "1;36")
         row = runner(task, attempt)
         row["attempts"] = attempt
         if row["status"] == "BUSY":
@@ -378,7 +474,7 @@ def run_queue(tasks, a, runner, rows, clock=time.monotonic, sleep=time.sleep, on
             ready[task["code"]] = clock()+delay
             if attempt <= a.retries:
                 queue.append((task, attempt+1))
-                print(paint(f"  Занят: отложено, повтор не ранее чем через {delay} с.", "33"), flush=True)
+                short_note(f"Занят: отложено, повтор не ранее чем через {delay} с.", "33")
                 continue
         else:
             busy_streak[task["code"]] = 0
@@ -392,90 +488,120 @@ def run_queue(tasks, a, runner, rows, clock=time.monotonic, sleep=time.sleep, on
 def summarize(rows, endpoints, elapsed, a):
     section("ИТОГОВАЯ СВОДКА")
     counts = Counter(r["status"] for r in rows)
-    print(f"  Всего: {len(rows)}  |  {status_text('OK')}: {counts['OK']}  |  {status_text('BUSY')}: {counts['BUSY']}  |  Остальные: {len(rows)-counts['OK']-counts['BUSY']}")
+    counter = f"Всего: {len(rows)} | Готово: {counts['OK']} | Занят: {counts['BUSY']} | Остальные: {len(rows)-counts['OK']-counts['BUSY']}"
+    short_note(counter,"1;36")
     other = [(k,v) for k,v in counts.items() if k not in ("OK","BUSY")]
     if other:
-        print("  " + "  |  ".join(f"{status_text(k)}: {v}" for k,v in other))
+        short_note(" | ".join(f"{ST.get(k,k)}: {v}" for k,v in other),"33")
     tcp_rows = [r for r in rows if r["protocol"] == "TCP" and r["mode"] in ("upload", "download")]
     tcp = [r for r in tcp_rows if r["status"] == "OK"]
     if a.precheck:
-        print(f"  Проверка порта: {counts.get('OK', 0)}/{len(rows)} доступно. Это не тест скорости.")
+        short_note(f"Проверка порта: {counts.get('OK', 0)}/{len(rows)} доступно. Это не тест скорости.")
+        t = Table(["Город","IP","TCP-порт","RTT, мс"],[24,4,13,9],[12,4,8,7],right=(3,))
+        t.start()
         for r in rows:
-            print(f"  {r['city']:24} IPv{r['ip_family']}  {status_text(r['status'])}  TCP RTT {number(r.get('rtt_ms'),2)} мс")
+            t.row([r["city"],f"IPv{r['ip_family']}",status_cell(r["status"]),metric_cell(r.get("rtt_ms"),2)])
+        t.finish()
     if tcp_rows:
         print()
-        print(paint(f"{'Город':24} {'IP':4} {'Пот.':>4} {'↑ Мбит/с':>11} {'↓ Мбит/с':>11} {'Повт. ↑/↓':>21}", "1"))
+        t = Table(["Город","IP","Пот.","↑ Мбит/с","↓ Мбит/с","Повт. ↑","Повт. ↓"],
+                  [24,4,4,13,13,12,12],[13,4,4,8,8,7,7],right=(2,3,4,5,6))
         groups = defaultdict(dict)
-        for r in rows:
-            if r["protocol"] == "TCP" and r["mode"] in ("upload", "download"):
-                groups[(r["city"], r["ip_family"], r["streams"])][r["mode"]] = r
-        for (city, ip, n), ds in groups.items():
-            up, down = ds.get("upload", {}), ds.get("download", {})
-            def cell(r, key):
-                return rate(r.get(key)) if r.get("status") == "OK" else ST.get(r.get("status"), "—")
-            u, d = cell(up, "upload_mbps"), cell(down, "download_mbps")
-            ret = f"{number(up.get('upload_retransmits') if up.get('status') == 'OK' else None, 0)}/{number(down.get('download_retransmits') if down.get('status') == 'OK' else None, 0)}"
-            ucell = paint(f"{u:>11}", PALETTE.get(up.get("status"), "90"))
-            dcell = paint(f"{d:>11}", PALETTE.get(down.get("status"), "90"))
-            print(f"{city:24} v{ip:<3} {n:>4} {ucell} {dcell} {ret:>21}")
-        line()
-        # Не смешиваем разные семейства IP и число потоков в статистике.
-        for ip, n in sorted({(r["ip_family"], r["streams"]) for r in tcp}):
-            for mode, arrow in [("upload", "↑"), ("download", "↓")]:
-                subset = [r for r in tcp if r["ip_family"] == ip and r["streams"] == n and r["mode"] == mode]
-                if not subset:
+        for r in tcp_rows:
+            groups[(r["city"],r["ip_family"],r["streams"])][r["mode"]] = r
+        cities = {entry[1]: i for i,entry in enumerate(SERVERS)}
+        t.start()
+        for (city,ip,n),ds in sorted(groups.items(),key=lambda x:(cities.get(x[0][0],999),x[0][1],x[0][2])):
+            up, down = ds.get("upload",{}),ds.get("download",{})
+            t.row([city,f"IPv{ip}",n,measurement_cell(up,"upload_mbps"),measurement_cell(down,"download_mbps"),
+                metric_cell(up.get("upload_retransmits") if up.get("status")=="OK" else None,0),
+                metric_cell(down.get("download_retransmits") if down.get("status")=="OK" else None,0)])
+        t.finish()
+        aggregate = []
+        for ip,n in sorted({(r["ip_family"],r["streams"]) for r in tcp}):
+            for mode,arrow in [("upload","↑"),("download","↓")]:
+                subset = [r for r in tcp if r["ip_family"]==ip and r["streams"]==n and r["mode"]==mode]
+                if len(subset)<2:
                     continue
                 values = [r[mode+"_mbps"] for r in subset]
-                best = max(subset, key=lambda r: r[mode+"_mbps"])
-                if len(values) > 1:
-                    print(f"  IPv{ip} · {n} пот. · {arrow}  медиана {rate(statistics.median(values))} | мин {rate(min(values))} | макс {rate(max(values))} Мбит/с ({best['city']}, n={len(values)})")
+                best = max(subset,key=lambda r:r[mode+"_mbps"])
+                aggregate.append([f"IPv{ip}",f"P{n} {arrow}",metric_cell(min(values)),metric_cell(statistics.median(values)),
+                                  metric_cell(max(values),1,"32"),best["city"],len(values)])
+        if aggregate:
+            print()
+            short_note("Региональная статистика (Мбит/с; только успешные сопоставимые замеры)", "1;36")
+            t = Table(["IP","Режим","Мин.","Медиана","Макс.","Лучший регион","N"],
+                      [4,7,11,11,11,24,3],[4,6,6,7,6,12,2],right=(2,3,4,6))
+            t.start()
+            for row in aggregate:
+                t.row(row)
+            t.finish()
         if len({r["city"] for r in tcp}) == 1:
-            print("  Сравнение скоростей (масштаб: лучший успешный TCP-замер)")
+            short_note("Сравнение скоростей (масштаб: лучший успешный TCP-замер)", "1;36")
             maximum = max(r[r["mode"]+"_mbps"] for r in tcp) or 1
-            for r in sorted(tcp, key=lambda x:(x["streams"],x["ip_family"],x["mode"] != "upload")):
+            bar_size = max(4,min(24,WIDTH-37))
+            for r in sorted(tcp,key=lambda x:(x["streams"],x["ip_family"],x["mode"]!="upload")):
                 value = r[r["mode"]+"_mbps"]
-                count = min(24, round(24*value/maximum))
-                bar = paint("█"*count, "32" if r["mode"] == "upload" else "36")+paint("░"*(24-count), "90")
-                direction = "↑" if r["mode"] == "upload" else "↓"
-                print(f"  IPv{r['ip_family']} · P{r['streams']:<2} {direction}  {bar}  {rate(value):>10} Мбит/с")
-    for title, matching in [("TCP-дуплекс", [r for r in rows if r["mode"] == "bidir"]),
-                            ("UDP", [r for r in rows if r["protocol"] == "UDP"])]:
-        if not matching:
-            continue
-        section(title)
-        for r in matching:
-            if r["status"] != "OK":
-                print(f"  {r['city']} · IPv{r['ip_family']} · {LABEL[r['mode']]}: {status_text(r['status'])}")
-                continue
-            s = " / ".join(f"{arrow} {rate(r[d+'_mbps'])}" for d, arrow in [("upload","↑"),("download","↓")] if r.get(d+"_mbps") is not None)
-            tail = f" · потери {number(r.get('udp_lost_percent'),2)}% · джиттер {number(r.get('udp_jitter_ms'),2)} мс" if title == "UDP" else f" · повторы ↑/↓ {number(r.get('upload_retransmits'),0)}/{number(r.get('download_retransmits'),0)}"
-            print(f"  {r['city']} · IPv{r['ip_family']} · {s} Мбит/с{tail}")
+                count = min(bar_size,round(bar_size*value/maximum))
+                direction = "↑" if r["mode"]=="upload" else "↓"
+                label = f"IPv{r['ip_family']} P{r['streams']} {direction}"
+                if WIDTH<42:
+                    short_note(f"{label} {rate(value)} Мбит/с")
+                else:
+                    bar = paint("█"*count,"32" if r["mode"]=="upload" else "36")+paint("░"*(bar_size-count),"90")
+                    print(f"  {label:12} {bar} {rate(value):>10} Мбит/с")
+    duplex = [r for r in rows if r["mode"]=="bidir"]
+    if duplex:
+        section("TCP-ДУПЛЕКС")
+        t = Table(["Город","IP","Пот.","↑ Мбит/с","↓ Мбит/с","Повт. ↑","Повт. ↓"],
+                  [24,4,4,13,13,12,12],[13,4,4,8,8,7,7],right=(2,3,4,5,6))
+        t.start()
+        for r in duplex:
+            ok = r["status"]=="OK"
+            t.row([r["city"],f"IPv{r['ip_family']}",r["streams"],measurement_cell(r,"upload_mbps"),
+                   measurement_cell(r,"download_mbps") if ok else ("—","90"),
+                   metric_cell(r.get("upload_retransmits") if ok else None,0),
+                   metric_cell(r.get("download_retransmits") if ok else None,0)])
+        t.finish()
+    udp = [r for r in rows if r["protocol"]=="UDP"]
+    if udp:
+        section("UDP")
+        t = Table(["Город","IP","Режим","Мбит/с","Потери","Джиттер, мс"],
+                  [24,4,7,12,10,12],[13,4,6,8,7,10],right=(3,4,5))
+        t.start()
+        for r in udp:
+            ok = r["status"]=="OK"
+            loss = r.get("udp_lost_percent") if ok else None
+            t.row([r["city"],f"IPv{r['ip_family']}",LABEL[r["mode"]],measurement_cell(r,r["mode"]+"_mbps"),
+                   (number(loss,2)+"%" if loss is not None else "—","32" if loss==0 else "33" if loss is not None else "90"),
+                   metric_cell(r.get("udp_jitter_ms") if ok else None,2)])
+        t.finish()
     good = [r for r in rows if r["status"] == "OK"]
     sent_bytes = sum(r.get("upload_bytes") or 0 for r in good)
     read_bytes = sum(r.get("download_bytes") or 0 for r in good)
     ret = [r.get(d+"_retransmits") for r in good for d in ("upload","download") if r.get(d+"_retransmits") is not None]
     section("КАЧЕСТВО И ОБЪЁМ")
     if not a.precheck:
-        print(f"  Полезные данные получателей   ↑ {human_bytes(sent_bytes)}  ↓ {human_bytes(read_bytes)}")
+        short_note(f"Полезные данные получателей   ↑ {human_bytes(sent_bytes)}  ↓ {human_bytes(read_bytes)}")
     if ret:
-        print(f"  TCP-повторы                   {number(sum(ret),0)} (счётчики отправителей, не процент потерь)")
+        short_note(f"TCP-повторы                   {number(sum(ret),0)}")
         for direction, arrow in [("upload", "↑"), ("download", "↓")]:
             pairs = [(r[direction+"_retransmits"], r[direction+"_bytes"]) for r in good if r.get(direction+"_retransmits") is not None and r.get(direction+"_bytes")]
             if pairs:
                 per_gib = sum(n for n, _ in pairs)/(sum(b for _, b in pairs)/2**30)
-                print(f"  Повторы на ГиБ {arrow}             {number(per_gib,0)}")
+                short_note(f"Повторы на ГиБ {arrow}             {number(per_gib,0)}")
     rtt = [r["rtt_ms"] for r in good if r.get("rtt_ms") is not None and r["mode"] != "check"]
     if rtt:
-        print(f"  TCP RTT (медиана тестов)      {number(statistics.median(rtt),2)} мс")
+        short_note(f"TCP RTT (медиана тестов)      {number(statistics.median(rtt),2)} мс")
     peaks = [r["local_cpu_percent"] for r in good if r.get("local_cpu_percent") is not None]
     if peaks:
-        print(f"  CPU клиента (макс. по тестам) {number(max(peaks),1)}%")
-    print(f"  Повторных попыток             {sum(max(0, r.get('attempts',0)-1) for r in rows)}")
-    print(f"  Время выполнения              {duration(elapsed)}")
+        short_note(f"CPU клиента (макс. по тестам) {number(max(peaks),1)}%")
+    short_note(f"Повторных попыток             {sum(max(0, r.get('attempts',0)-1) for r in rows)}")
+    short_note(f"Время выполнения              {duration(elapsed)}")
     if ret and sum(ret) > 0:
-        print(paint("  TCP-повторы не равны потерям пакетов; при подозрительно больших значениях сравните -P 1 и --full.", "33"))
+        short_note("TCP-повторы не равны потерям пакетов; при подозрительно больших значениях сравните -P 1 и --full.", "33")
     if any(r["status"] != "OK" for r in rows):
-        print(paint("  Неполные измерения исключены из статистики скорости; проверьте статусы выше.", "33"))
+        short_note("Неполные измерения исключены из статистики скорости; проверьте статусы выше.", "33")
     print()
 
 def save(out, rows, endpoints, elapsed, a):
@@ -489,13 +615,17 @@ def save(out, rows, endpoints, elapsed, a):
         "parameters": vars(a), "endpoints": endpoints, "results": rows}, ensure_ascii=False, indent=2), encoding="utf-8")
 
 def main(argv):
-    global COLOR
+    global COLOR, WIDTH
     started = time.monotonic()
     a = parse_args(argv)
+    WIDTH = min(112,max(25,shutil.get_terminal_size((80,24)).columns-1))
     COLOR = sys.stdout.isatty() and not a.no_color and "NO_COLOR" not in os.environ and os.environ.get("TERM") != "dumb"
     if a.list:
+        t = Table(["Код","Город","Узел"],[8,24,30],[4,12,15])
+        t.start()
         for code, city, host, *_ in SERVERS:
-            print(f"{code:8} {city:25} {host}")
+            t.row([code,city,host])
+        t.finish()
         return 0
     try:
         servers = select_servers(a)
@@ -516,21 +646,24 @@ def main(argv):
         except OSError as e:
             print(f"Ошибка создания каталога: {e}", file=sys.stderr)
             return 2
-    title = f"  МТС · ДИАГНОСТИКА СЕТИ / iPerf3  v{VERSION}"
-    print(paint("╔"+"═"*74+"╗", "36"))
-    print(paint("║"+title.ljust(74)+"║", "1;36"))
-    print(paint("╚"+"═"*74+"╝", "36"))
-    print(f"  Режим      : {'Все регионы' if a.all and not a.server else ', '.join(s[1] for s in servers)}")
-    print(f"  Протоколы  : {'IPv'+str(a.family) if a.family else 'IPv4 + IPv6'} · порт {a.port} · {'проверка доступности' if a.precheck else 'расширенный' if a.full else 'обычный'}")
+    title = f"МТС  /  iPerf3  •  v{VERSION}"
+    print(paint("╔"+"═"*(WIDTH-2)+"╗","36"))
+    for chunk in wrap_cell(title,WIDTH-4):
+        print(paint("║ "+pad(chunk,WIDTH-4)+" ║","1;36"))
+    print(paint("╚"+"═"*(WIDTH-2)+"╝","36"))
+    short_note(f"Режим      : {'Все регионы' if a.all and not a.server else ', '.join(s[1] for s in servers)}")
+    short_note(f"Протоколы  : {'IPv'+str(a.family) if a.family else 'IPv4 + IPv6'} · порт {a.port} · {'проверка доступности' if a.precheck else 'расширенный' if a.full else 'обычный'}")
     if not a.precheck:
         try:
             ver = output_of(["iperf3", "--version"], 3).stdout.splitlines()[0]
         except (OSError, IndexError, subprocess.TimeoutExpired):
             ver = "iPerf3"
-        print(f"  Клиент     : {ver} · {platform.system()} {platform.machine()} · CPU: {os.cpu_count() or '—'}")
-        print(f"  Тесты      : {a.time} с · TCP {a.parallel} пот.{' + UDP '+a.udp_rate if a.udp or a.full else ''} · BUSY: {a.retries} повторов")
+        short_note(f"Клиент     : {ver} · {platform.system()} {platform.machine()} · CPU: {os.cpu_count() or '—'}")
+        short_note(f"Тесты      : {a.time} с · TCP {a.parallel} пот.{' + UDP '+a.udp_rate if a.udp or a.full else ''} · BUSY: {a.retries} повторов")
     section("СЕТЕВАЯ ДОСТУПНОСТЬ")
     rows, endpoints, tasks, planned = [], [], [], []
+    scan = Table(["Город","IP","Адрес / DNS","RTT, мс","Потери"],[24,4,39,9,9],[13,4,13,7,7],right=(3,4))
+    scan.start()
     try:
         for server in servers:
             for family in ([a.family] if a.family else [4,6]):
@@ -540,8 +673,10 @@ def main(argv):
                 endpoint = dict(city=server[1], hostname=server[2], ip_family=family,
                                 dns_status=dns, addresses=addresses, icmp_rtt_ms=rtt, icmp_loss_percent=loss)
                 endpoints.append(endpoint)
-                print(f"  {server[1]:24} IPv{family}  {addr or '—'}" +
-                      (f"  · ICMP {number(rtt,2)} мс / {number(loss,0)}% потерь" if rtt is not None or loss is not None else ""))
+                address_cell = (addr,"32") if addr else status_cell(dns)
+                rtt_cell = metric_cell(rtt,2) if rtt is not None else (("Нет отв.","33") if loss==100 else ("—","90"))
+                loss_cell = (number(loss,1)+"%","32" if loss==0 else "33") if loss is not None else ("—","90")
+                scan.row([server[1],f"IPv{family}",address_cell,rtt_cell,loss_cell])
                 batch = tasks_for(server, family, addr, a)
                 planned.extend(batch)
                 if addr:
@@ -549,12 +684,14 @@ def main(argv):
                 else:
                     for t in batch:
                         rows.append({**t, "status": dns, "attempts": 0, "error": "Нет доступного DNS-адреса данного семейства"})
-                    print("    "+status_text(dns))
+        scan.finish()
+        short_note("—: ICMP отключён, недоступен либо данных нет. Отсутствие ICMP не означает недоступность iPerf3.", "90")
         section("ИЗМЕРЕНИЯ")
-        print(f"  Заданий: {len(tasks)} · без DNS: {len(rows)} · сеансы по одному.", flush=True)
+        short_note(f"Заданий: {len(tasks)} · без DNS: {len(rows)} · сеансы по одному.")
         if not a.precheck:
-            print(f"  Расчётное чистое время замеров: {duration(len(tasks)*a.time)}; ожидания и DNS сверху.")
-            print("  Внимание: тесты на полной скорости расходуют сетевой трафик.\n", flush=True)
+            short_note(f"Расчётное чистое время замеров: {duration(len(tasks)*a.time)}; ожидания и DNS сверху.")
+            short_note("Внимание: тесты на полной скорости расходуют сетевой трафик.","33")
+            print()
         run_queue(tasks, a, lambda t,n: test_task(t,a,n,out), rows,
                   on_result=lambda rs: save(out,rs,endpoints,time.monotonic()-started,a))
     except KeyboardInterrupt:
@@ -573,7 +710,7 @@ def main(argv):
     summarize(rows,endpoints,elapsed,a)
     save(out,rows,endpoints,elapsed,a)
     if out:
-        print(f"  Отчёт и исходные данные: {out}")
+        short_note(f"Отчёт и исходные данные: {out}")
     return 0 if rows and all(r["status"] == "OK" for r in rows) else 1
 
 if __name__ == "__main__":
