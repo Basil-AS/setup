@@ -140,6 +140,9 @@ class TestMTS(unittest.TestCase):
             pid,fd=pty.fork()
             if pid==0:
                 os.environ["TERM"]="xterm-256color"
+                os.environ["LANG"]="ru_RU.UTF-8"
+                os.environ.pop("LC_ALL",None)
+                os.environ.pop("LC_MESSAGES",None)
                 os.environ.pop("NO_COLOR",None)
                 os.environ["PATH"]=d+os.pathsep+os.environ.get("PATH","")
                 fcntl.ioctl(0,termios.TIOCSWINSZ,struct.pack("HHHH",45,112,0,0))
