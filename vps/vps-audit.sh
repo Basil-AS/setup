@@ -131,7 +131,7 @@ has(){ command -v "$1" >/dev/null 2>&1; }
 if has locale && locale -a 2>/dev/null | grep -qiE '^(C\.utf8|C\.UTF-8)$'; then
  export LC_ALL=C.UTF-8
 fi
-if { [ -t 1 ] || [ "${VPS_FORCE_COLOR:-}" = 1 ]; } && [ -z "$(printenv NO_COLOR 2>/dev/null)" ] && [ "$(printenv TERM 2>/dev/null)" != dumb ]; then
+if { [ -t 1 ] || [ "${VPS_FORCE_COLOR:-}" = 1 ]; } && [ -z "${NO_COLOR+x}" ] && { [ "${TERM:-}" != dumb ] || [ "${VPS_FORCE_COLOR:-}" = 1 ]; }; then
  CY=$'\033[1;36m'; GN=$'\033[1;32m'; YL=$'\033[1;33m'
  RD=$'\033[1;31m'; DM=$'\033[2m'; B=$'\033[1m'; R=$'\033[0m'
 else CY= GN= YL= RD= DM= B= R=; fi
