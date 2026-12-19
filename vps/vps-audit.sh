@@ -2,7 +2,7 @@
 # VPS Audit: bounded, read-only-first Linux VPS inspection.
 set -u
 export LC_ALL=C
-mode=quick; json=; family_filter=; bind=; proxy=; browser=0; browser_dir=; lang=ru
+mode=quick; json=; family_filter=; bind=; proxy=; browser=0; browser_dir=; lang=ru; iperf_target=
 while [ "$#" -gt 0 ]; do
  x=$1; shift
  case "$x" in
@@ -15,13 +15,14 @@ while [ "$#" -gt 0 ]; do
  --proxy=*) proxy=$(printf %s "$x" | cut -d= -f2-);;
  --proxy) [ "$#" -gt 0 ] || exit 2; proxy=$1; shift;;
  --browser) browser=1;; --browser-dir=*) browser_dir=$(printf %s "$x" | cut -d= -f2-); browser=1;;
+ --iperf=*) iperf_target=$(printf %s "$x" | cut -d= -f2-);;
  --no-color) export NO_COLOR=1;;
  --help|-h)
  echo 'Usage: bash vps-audit.sh [--quick|--full] [--json[=FILE]] [--ipv4|--ipv6] [--lang=ru|en] [--interface IFACE_OR_IP] [--proxy socks5h://HOST:PORT] [--browser]'
  echo 'По умолчанию: русский интерфейс, без установки пакетов и изменения сети.'
  echo '--quick: быстрая диагностика; --full: ограниченные нагрузочные тесты.'
  echo '--json: только машиночитаемый JSON в stdout; --json=FILE: отчёт в файл.'
- echo '--ipv4 / --ipv6: проверять одно семейство; --lang=en: English.'
+ echo '--ipv4 / --ipv6: проверять одно семейство; --lang=en: English.\n--iperf=HOST:PORT (только --full): TCP и UDP по указанному серверу.'
  echo 'Пример: curl -fsSL <REVIEWED_SCRIPT_URL> | bash -s -- --full'
  exit 0;;
  *) echo "Unknown argument: $x" >&2; exit 2;;
@@ -359,6 +360,45 @@ if has mktemp && has curl; then
   fi
  fi
 else row Bandwidth 'skipped (--full)'; fi
+if [ -n "$iperf_target" ]; then
+ if [ "$mode" != full ]; then
+  row iperf3 'пропущен: требуется --full'
+ elif ! has iperf3 || ! has jq; then
+  row iperf3 'пропущен: необходимы iperf3 и jq'
+ else
+  iperf_host=$(printf '%s' "$iperf_target" | sed -E 's/:[0-9]+$//')
+  iperf_port=$(printf '%s' "$iperf_target" | sed -nE 's/^.*:([0-9]+)$/\1/p')
+  if [[ ! "$iperf_host" =~ ^[A-Za-z0-9.-]+$ ]] || [[ ! "$iperf_port" =~ ^[0-9]+$ ]] || [ "$iperf_port" -lt 1 ] || [ "$iperf_port" -gt 65535 ]; then
+   row iperf3 'некорректный HOST:PORT, тест пропущен'
+  else
+   for fam in 4 6; do
+    selected "$fam" || continue
+    for direction in upload download udp; do
+     args=("-$fam" -c "$iperf_host" -p "$iperf_port" -t 5 -J)
+     case "$direction" in
+      download) args+=(-R);;
+      udp) args+=(-u -b 20M);;
+     esac
+     result=$(iperf3 "${args[@]}" 2>/dev/null || true)
+     if [[ "$result" == *'busy'* ]] || [[ "$result" == *'another test'* ]]; then
+      sleep 2
+      result=$(iperf3 "${args[@]}" 2>/dev/null || true)
+     fi
+     speed=$(printf '%s' "$result" | jq -r '(.end.sum_received.bits_per_second // .end.sum_sent.bits_per_second // 0) / 1000000 | if .>0 then (.*100|round)/100 else empty end' 2>/dev/null)
+     if [[ "$speed" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+      title="IPv$fam TCP $direction"; [ "$direction" = udp ] && title="IPv$fam UDP upload"
+      row "$title" "$speed Мбит/с (iperf3, 5 с)"
+      rec "iperf_$fam-$direction" "$speed"
+      if [ "$direction" = udp ]; then
+       loss=$(printf '%s' "$result" | jq -r '.end.sum.lost_percent // empty' 2>/dev/null)
+       [ -n "$loss" ] && row "IPv$fam потери UDP" "$loss%"
+      fi
+     else row "IPv$fam iperf3 $direction" 'недоступно / сервер занят / ошибка'; fi
+    done
+   done
+  fi
+ fi
+fi
 headr 07 'IP REPUTATION / SERVICES'
 if [ -n "$proxy" ]; then row Proxy "SOCKS5: target IP family may be selected by proxy"; rec proxy_family "unverified"; fi
 if [ -n "$bind" ]; then row Interface "selected (local routing must support binding)"; fi
@@ -570,6 +610,7 @@ def source_for(k):
  if k.startswith('rdap_'): return 'https://rdap.org/ip/'
  if k.startswith('ipapi.'): return 'https://api.ipapi.is/'
  if k.startswith('upload_') or k.startswith('download_'): return 'https://speed.cloudflare.com/'
+ if k.startswith('iperf_'): return 'user-specified iperf3 server'
  if k.startswith('proxycheck_'): return 'https://proxycheck.io/api/'
  if k.startswith('youtube_gl_'): return 'https://www.youtube.com/ INNERTUBE_CONTEXT_GL'
  if k.startswith('cf_trace_'): return 'https://claude.ai/cdn-cgi/trace'
