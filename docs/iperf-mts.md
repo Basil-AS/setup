@@ -1,31 +1,80 @@
-## MTS regional iPerf3 benchmark
+# МТС — диагностика сети (iPerf3)
 
-A standalone Bash utility for comparing TCP and optional UDP throughput to MTS regional endpoints. No root privileges or persistent system changes required. Requires Bash 4+, Python 3, GNU coreutils (timeout), and iperf3. Install dependencies on Debian/Ubuntu with `sudo apt-get install -y iperf3 python3 coreutils curl`.
+Самодостаточный скрипт для проверки пропускной способности между Linux-клиентом и 15 региональными узлами МТС. Все команды, подписи и сводки на русском языке; исходные сообщения iPerf3 сохраняются без изменения. ANSI-цвета автоматически отключаются при перенаправлении вывода; также доступны `--no-color` и переменная окружения `NO_COLOR`.
 
-Default tests target Moscow only, run TCP upload then download for IPv4 and IPv6 with four streams and 10 seconds per direction.
+## Запуск одной командой
+
+Требуются Bash, Python 3 (стандартная библиотека), iPerf3. Для ICMP-задержки дополнительно нужен ping (необязательно). На Debian/Ubuntu:
+
+```bash
+sudo apt install -y curl python3 iperf3 iputils-ping
+```
+
+Запуск без параметров — только Москва, IPv4 и IPv6, последовательные TCP-замеры в обе стороны по 10 секунд, четыре потока. Порт 3333.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/iperf-mts.sh | bash
 ```
 
-All regional endpoints (15 unique location hostnames, skipping known Moscow aliases):
+Все регионы:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/iperf-mts.sh | bash -s -- --all
 ```
 
-IPv6 only for a selected city:
+Расширенная проверка Москвы: TCP P1/P4 `upload` и `download`, одновременный TCP-дуплекс, UDP в обе стороны.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/iperf-mts.sh | bash -s -- --server spb -6 -t 15
+curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/iperf-mts.sh | bash -s -- --full
 ```
 
-Results saved locally as JSON, stderr and CSV (download the script to a file first if you prefer to inspect it before executing):
+Все регионы в расширенном режиме (до 210 сеансов при наличии IPv4/IPv6, примерно 35 минут чистых замеров при 10 с на сеанс, плюс проверка связи и ожидания). Учитывайте объём трафика и общедоступный характер серверов.
 
 ```bash
-curl -fsSLo iperf-mts.sh https://raw.githubusercontent.com/Basil-AS/setup/main/iperf-mts.sh
-bash iperf-mts.sh --all --out ./mts-results
+curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/iperf-mts.sh | bash -s -- --all --full --out ./mts-results
 ```
 
-Other flags: `--list`, `--precheck`, `--upload`, `--download`, `--bidir`, `--udp --udp-rate 100M`, `-4`, `-6`, `-P 8`, `-t 20`, and `--help`. These test remote public servers: requests can fail because the server is overloaded, unavailable or does not support a requested mode. Local addresses, machine names and actual measurement results should not be committed to public repositories.
+Только проверка DNS, ICMP RTT и TCP-порта, без нагрузочного теста (открытый порт не гарантирует, что сервер свободен):
 
+```bash
+curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/iperf-mts.sh | bash -s -- --all --precheck
+```
+
+Для предварительного просмотра исходника можно сначала скачать файл: `curl -fsSLo iperf-mts.sh https://raw.githubusercontent.com/Basil-AS/setup/main/iperf-mts.sh`, затем запустить `bash iperf-mts.sh`.
+
+## Параметры
+
+| Флаг | Назначение |
+|---|---|
+| `--list` | Список 15 регионов, коротких кодов и доменов |
+| `--server spb` | Выбор города, кода или домена; можно повторять |
+| `-4`, `-6` | Только IPv4 или только IPv6 |
+| `-t 15` | Длительность одного сеанса, 1–300 секунд |
+| `-P 1` | Число TCP-потоков, 1–32 |
+| `--upload`, `--download` | Одно направление |
+| `--bidir` | TCP в обе стороны одновременно |
+| `--udp --udp-rate 100M` | Добавить UDP, ограниченный указанной целевой скоростью (один поток) |
+| `--full` | TCP P1 и P N, TCP-дуплекс P N, UDP |
+| `--zero-copy` | Передать TCP-клиенту флаг `-Z` |
+| `--retries 10 --retry-delay 20` | Настроить повторы при BUSY |
+| `--no-ping` | Не выполнять ICMP-проверку |
+| `--out ./mts-results` | Сохранить отчёт и сырой вывод |
+| `--version`, `--help` | Версия и справка |
+
+## Отчёт и интерпретация
+
+- **Доступность:** DNS-адрес соответствующего семейства, ICMP RTT и потери. Используется первый адрес из отсортированного набора DNS; полный набор сохраняется в JSON. Известные московские DNS-алиасы не тестируются повторно.
+- **Скорость TCP:** Мбит/с по итоговому счётчику получателя, одинаковая методика для обоих направлений. Скорость отправителя также сохраняется в CSV и JSON.
+- **Повторы TCP:** счётчики retransmits отправителя отдельно для отдачи и приёма; сводка включает нормировку на ГиБ полезных данных. Это не процент потерь пакетов. Высокое значение требует отдельной проверки одним потоком и анализа TCP.
+- **UDP:** скорость получателя, потери и джиттер, когда соответствующие поля доступны. Старый или неполный JSON без подтверждения скорости получателя помечается как неподдерживаемый результат, а не как нулевая скорость.
+- **RTT:** среднее по доступным TCP-потокам в каждом тесте, медиана тестов в сводке; ICMP RTT приводится отдельно. При отсутствии метрики ставится тире.
+- **Агрегация:** сравнение IPv4/IPv6, медианы, минимум и максимум по сопоставимым TCP-замерам (отдельно по направлению и числу потоков), лучший регион, графические полосы для одного города. Ошибочные результаты исключены из статистики скорости.
+- **Объём:** полезные данные получателей успешно завершённых тестов, не весь сетевой трафик. Время включает ожидания и DNS.
+
+Ответ занятого сервера определяется по JSON или stderr: задание перемещается в конец очереди, остальные задачи этого узла временно откладываются, свободные региональные узлы проверяются без ожидания. По умолчанию до пяти повторов каждого задания; пауза увеличивается при последовательных ответах BUSY, до 300 секунд. Успешные задания не повторяются.
+
+При `--out` создаётся уникальный подкаталог запуска с `summary.csv`, `summary.json` и исходными JSON/stderr каждой попытки. Отчёт обновляется по мере завершения заданий. Код завершения: 0 — все задачи успешны, 1 — есть неполные измерения, 2 — ошибка параметров/зависимостей/ввода-вывода, 130 — прервано пользователем. Не публикуйте исходные результаты без проверки конфиденциальности.
+
+Регрессионные тесты без сетевого трафика: `python3 -m unittest discover -s tests -v`.
+
+Справка: [iPerf3 ESnet](https://software.es.net/iperf/invoking.html), [тестовые узлы МТС](http://st.mtsws.net/), [каталог version6.ru](https://version6.ru/isp/mts).

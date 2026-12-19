@@ -47,18 +47,20 @@ reboot
 
 Исходный AWG package feed: [Slava-Shchipunov/awg-openwrt](https://github.com/Slava-Shchipunov/awg-openwrt).
 
-## MTS iPerf3 benchmark
+## МТС — диагностика сети (iPerf3)
 
-Quick test (Moscow, IPv4 + IPv6, TCP upload/download):
+Цветной отчёт на русском языке: IPv4/IPv6, скорость TCP в обе стороны, повторы TCP, RTT, автоматическая очередь занятых серверов.
+
+Москва (по умолчанию):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/iperf-mts.sh | bash
 ```
 
-All regional servers:
+Все регионы и расширенная проверка:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/iperf-mts.sh | bash -s -- --all
+curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/iperf-mts.sh | bash -s -- --all --full --out ./mts-results
 ```
 
-Options and output: [MTS iPerf3 guide](docs/iperf-mts.md).
+[Документация и параметры](docs/iperf-mts.md).
