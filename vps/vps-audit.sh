@@ -261,6 +261,8 @@ for family in "${families[@]}"; do
    info=$(curl_probe "-$family" -fsSL --max-time 7 "https://ipwho.is/$addr" 2>/dev/null || true)
    cc=$(printf %s "$info" | jq -r 'if .success == true then .country_code else empty end' 2>/dev/null)
    asn=$(printf %s "$info" | jq -r 'if .success == true then (.connection.asn|tostring) else empty end' 2>/dev/null)
+   [[ "$cc" =~ ^[A-Z]{2}$ ]] || cc=unknown
+   [[ "$asn" =~ ^[0-9]+$ ]] || asn=unknown
    row "IPv$family ipwho.is country" "$cc"; row "IPv$family ASN" "$asn"
    rec "asn_$family" "$asn"; rec "country_ipwho_$family" "$cc"
    if [ "$mode" = full ]; then
