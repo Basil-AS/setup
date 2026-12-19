@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # Самодостаточный клиент тестовых узлов МТС; Bash + Python 3 (stdlib).
+set -euo pipefail
 if ! command -v python3 >/dev/null 2>&1; then
     printf '%s\n' 'Ошибка: требуется Python 3. Debian/Ubuntu: apt install -y python3 iperf3' >&2
     exit 2
 fi
-PYTHONIOENCODING=utf-8 python3 - "$@" <<'PYTHON'
+PYTHONIOENCODING=utf-8 exec python3 - "$@" <<'PYTHON'
 import argparse
 import csv
 import datetime
@@ -17,6 +18,8 @@ import platform
 import re
 import shutil
 import selectors
+import select
+import signal
 import socket
 import statistics
 import subprocess
@@ -27,8 +30,9 @@ import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 
-VERSION = "2.1.0"
+VERSION = "2.2.0"
 PROFILES = {"quick":"Быстрый", "standard":"Обычный", "full":"Полный", "max":"Максимальный"}
+PROFILE_COLORS = {"quick":"32","standard":"36","full":"35","max":"33"}
 SERVERS = [
     ("msk", "Москва", "st.mtsws.net", "Moscow", "433st.st.mtsws.net", "speedtest.mtu.ru", "librarian.comstar.ru", "vologdast.st.mtsws.net", "novosibirskst.st.mtsws.net"),
     ("reutov", "Реутов", "mskst.st.mtsws.net", "Reutov"),
@@ -230,7 +234,7 @@ class Parser(argparse.ArgumentParser):
 def parse_args(argv):
     p = Parser(prog="iperf-mts.sh", add_help=False,
                usage="iperf-mts.sh [--all | --server ИМЯ] [-4 | -6] [параметры]",
-               description="Тест сети МТС. Без параметров — меню в терминале; без терминала — Москва, IPv4/IPv6, TCP.")
+               description="Тест сети МТС. Без параметров — меню в терминале; без терминала — Москва, доступные IP, TCP.")
     p._positionals.title = "Аргументы"
     p._optionals.title = "Параметры"
     p.add_argument("-h", "--help", action="help", help="справка")
@@ -241,6 +245,8 @@ def parse_args(argv):
     family = p.add_mutually_exclusive_group()
     family.add_argument("-4", "--ipv4", dest="family", action="store_const", const=4, help="только IPv4")
     family.add_argument("-6", "--ipv6", dest="family", action="store_const", const=6, help="только IPv6")
+    family.add_argument("--both", dest="family", action="store_const", const=0, help="принудительно IPv4 и IPv6")
+    family.add_argument("--auto", dest="family", action="store_const", const=None, help="автовыбор IP по локальным маршрутам (по умолчанию)")
     mode = p.add_mutually_exclusive_group()
     mode.add_argument("--upload", dest="mode", action="store_const", const="upload", help="только отдача")
     mode.add_argument("--download", dest="mode", action="store_const", const="download", help="только приём")
@@ -272,7 +278,9 @@ def parse_args(argv):
     p.add_argument("--omit", type=bounded(0, 30), default=0, metavar="СЕК", help="разогрев TCP перед измерением")
     p.add_argument("--no-live", action="store_true", help="без текущей скорости в терминале")
     p.add_argument("--out", metavar="КАТАЛОГ", help="сохранить CSV, JSON и журналы в отдельный каталог запуска")
-    p.add_argument("--no-color", action="store_true", help="без ANSI-цветов")
+    color_flags=p.add_mutually_exclusive_group()
+    color_flags.add_argument("--no-color", action="store_true", help="без ANSI-цветов")
+    color_flags.add_argument("--color", choices=("auto","always","never"), default="auto", help="цвета: автоматически / всегда / никогда")
     a = p.parse_args(argv)
     if a.profile in ("full","max") and a.mode:
         p.error("--full/--max нельзя сочетать с выбором направления")
@@ -290,115 +298,438 @@ def parse_args(argv):
         p.error("--udp-rate: число с необязательным суффиксом K, M или G")
     return a
 
-def interactive_menu(tty):
-    """Read from the controlling terminal: stdin contains the downloaded script."""
-    def ask(prompt, default, validate=lambda x: True):
+def route_info():
+    """Only local kernel information: no DNS, HTTP or bandwidth probe."""
+    info = {family: {"state":"unknown","source":None,"dev":None,"addresses":[]} for family in (4,6)}
+    ip = shutil.which("ip")
+    def ip_json(args):
+        if not ip:
+            return None
+        try:
+            proc = output_of([ip,"-j",*args],1.5)
+            data = json.loads(proc.stdout)
+            return data if proc.returncode==0 and isinstance(data,list) else None
+        except (OSError,ValueError,TypeError,subprocess.TimeoutExpired):
+            return None
+    for interface in ip_json(["address","show","up"]) or []:
+        if not isinstance(interface,dict):
+            continue
+        dev = interface.get("ifname","")
+        for entry in interface.get("addr_info",[]) or []:
+            if not isinstance(entry,dict) or entry.get("scope")!="global":
+                continue
+            try:
+                addr = ipaddress.ip_address(entry["local"])
+            except (KeyError,ValueError,TypeError):
+                continue
+            if addr.is_loopback or addr.is_link_local or addr.is_unspecified or addr.is_multicast:
+                continue
+            if entry.get("tentative") or entry.get("dadfailed") or set(entry.get("flags",[]) or []) & {"tentative","dadfailed"}:
+                continue
+            info[addr.version]["addresses"].append({"dev":dev,"address":str(addr),"prefix":entry.get("prefixlen")})
+    # Documentation networks: route lookup only, not a connection to MTS.
+    for family,destination in ((4,"192.0.2.1"),(6,"2001:db8::1")):
+        current = info[family]
+        routes = ip_json([f"-{family}","route","get",destination])
+        if routes and isinstance(routes[0],dict):
+            route = routes[0]
+            source = route.get("prefsrc") or route.get("src")
+            try:
+                addr=ipaddress.ip_address(source)
+                if addr.version==family and not (addr.is_unspecified or addr.is_loopback or addr.is_link_local):
+                    current.update(state="ready",source=str(addr),dev=route.get("dev"))
+                    continue
+            except (ValueError,TypeError):
+                pass
+        # Portable fallback: UDP connect selects a source/route without sending data.
+        try:
+            with socket.socket(socket.AF_INET if family==4 else socket.AF_INET6,socket.SOCK_DGRAM) as sock:
+                sock.settimeout(1)
+                sock.connect((destination,9))
+                source = sock.getsockname()[0]
+            addr = ipaddress.ip_address(source)
+            if not addr.is_unspecified and not addr.is_loopback and not addr.is_link_local:
+                dev = next((x["dev"] for x in current["addresses"] if x["address"]==source),None)
+                current.update(state="ready",source=source,dev=dev)
+        except OSError as exc:
+            if exc.errno in (errno.ENETUNREACH,errno.EHOSTUNREACH,errno.EADDRNOTAVAIL,errno.EAFNOSUPPORT,errno.EPROTONOSUPPORT):
+                current["state"] = "missing"
+        except ValueError:
+            pass
+    return info
+
+def auto_family(info):
+    # Exclude only a known missing family when the other has a usable route.
+    for family in (4,6):
+        if info[family]["state"]=="ready" and info[10-family]["state"]=="missing":
+            return family
+    return 0
+
+def family_label(family):
+    return f"IPv{family}" if family else "IPv4 + IPv6"
+
+def terminal_text(value):
+    return "".join(c if c.isprintable() else " " for c in str(value))
+
+def network_lines(info):
+    for family in (4,6):
+        data = info[family]
+        state = data["state"]
+        badge,color = {"ready":("МАРШРУТ ЕСТЬ","1;32"),"missing":("НЕТ МАРШРУТА","1;33"),
+                       "unknown":("НЕ ОПРЕДЕЛЁН","1;33")}[state]
+        print("  "+paint(f"IPv{family}","1;36")+"  "+paint(badge,color),flush=True)
+        if data.get("source"):
+            short_note("    Исходный адрес: "+terminal_text(data["source"])+
+                       ("  ·  "+terminal_text(data["dev"]) if data.get("dev") else ""),"39")
+        # Show additional interface addresses without flooding the menu on hosts with many tunnels.
+        entries = data.get("addresses",[])
+        other = [x for x in entries if x["address"]!=data.get("source")]
+        for entry in other[:4]:
+            address = terminal_text(entry["address"])
+            if isinstance(entry.get("prefix"),int):
+                address += "/"+str(entry["prefix"])
+            short_note("    "+terminal_text(entry["dev"])+": "+address,"90")
+        if len(other)>4:
+            short_note(f"    Ещё адресов: {len(other)-4}","90")
+        if not data.get("source") and not entries:
+            short_note("    Нет обнаруженных нелокальных адресов","90")
+    short_note("Локальная маршрутизация, не проверка доступа в интернет; внешний адрес за NAT может отличаться.","90")
+
+class BackMenu(Exception):
+    pass
+
+class Menu:
+    """Number/arrow selection on a controlling TTY; plain line mode is the fallback."""
+    def __init__(self, terminal, keys=None):
+        self.terminal = terminal
+        self.keys = keys
+        if keys is None:
+            try:
+                self.keys = os.isatty(terminal.fileno()) and sys.stdout.isatty() and os.environ.get("TERM") not in (None,"dumb")
+                if self.keys:
+                    import termios
+                    termios.tcgetattr(terminal.fileno())
+            except (OSError,ValueError,AttributeError,ImportError):
+                self.keys = False
+    def heading(self,title,detail=""):
+        print("\n"+paint(title,"1;36"),flush=True)
+        if detail:
+            short_note(detail,"90")
+    def ask(self,prompt,default,validate=lambda x: True):
         while True:
-            print(f"  {prompt} [{default}]: ",end="",flush=True)
-            answer = tty.readline()
+            print("  "+paint(prompt,"1")+" "+paint(f"[{default}]","36")+": ",end="",flush=True)
+            answer=self.terminal.readline()
             if not answer:
                 raise KeyboardInterrupt
-            answer = answer.strip() or str(default)
-            if answer.casefold() in ("q", "quit", "выход"):
+            answer=answer.strip() or str(default)
+            if answer.casefold() in ("q","quit","выход"):
                 raise KeyboardInterrupt
-            if validate(answer):
+            if answer.casefold() in ("b","back","назад"):
+                raise BackMenu
+            try:
+                valid=validate(answer)
+            except (ValueError,OverflowError):
+                valid=False
+            if valid:
                 return answer
-            print("  Некорректный выбор. Повторите или q для выхода.",flush=True)
-    def choose(title, options, default="1"):
-        section(title)
-        table = Table(["№", "Вариант"], [3, min(70, WIDTH-6)], [2, 15], right=(0,))
-        table.start()
-        for i, option in enumerate(options,1):
-            table.row([i,option])
-        table.finish()
-        return int(ask("Выбор", default, lambda x: x.isascii() and x.isdigit() and 1 <= int(x) <= len(options)))
-    def integer(prompt, default, lo, hi):
-        return ask(prompt, default, lambda x: x.isascii() and x.isdigit() and lo <= int(x) <= hi)
-    def city_numbers(raw):
-        selected = []
+            short_note("Некорректный выбор. Повторите, b — назад, q — выход.","1;33")
+    def integer(self,prompt,default,lo,hi):
+        return self.ask(prompt,default,lambda x: x.isascii() and x.isdigit() and len(x)<=10 and lo<=int(x)<=hi)
+    def option_lines(self,options,active):
+        lines=[]
+        width=max(10,min(88,WIDTH-8))
+        for i,option in enumerate(options,1):
+            label,detail,color=option
+            selected=i==active
+            marker=paint("›","1;36") if selected else " "
+            key=paint(f"{i:>2}.","1;36" if selected else "90")
+            chunks=textwrap.wrap(label,width=width) or [""]
+            lines.append(f"  {marker} {key} "+paint(chunks[0],("1;"+color if color else "1") if selected else color or "39"))
+            lines.extend("       "+paint(c,color or "39") for c in chunks[1:])
+            if detail:
+                lines.extend("       "+paint(c,"90") for c in textwrap.wrap(detail,width=width))
+        return lines
+    def choose(self,title,options,default=1,detail=""):
+        self.heading(title,detail)
+        options=[(x,"","") if isinstance(x,str) else x for x in options]
+        # Cursor redraw is used only when the entire menu fits on screen.
+        if self.keys and WIDTH>=60 and len(self.option_lines(options,default))+2<shutil.get_terminal_size((80,24)).lines:
+            try:
+                return self.choose_keys(options,default)
+            except OSError:
+                self.keys=False
+        for line_text in self.option_lines(options,default):
+            print(line_text,flush=True)
+        return int(self.ask("Выбор",default,lambda x: x.isascii() and x.isdigit() and len(x)<=3 and 1<=int(x)<=len(options)))
+    def choose_keys(self,options,default):
+        import termios
+        import tty
+        fd=self.terminal.fileno()
+        attrs=termios.tcgetattr(fd)
+        # cbreak leaves signal processing enabled; always restore normal echo and line input.
+        active=default
+        lines=self.option_lines(options,active)
+        print("\n".join(lines),flush=True)
+        print(paint("  ↑/↓ или цифра · Enter — выбрать · b — назад · q — выход","90"),flush=True)
+        previous_term=signal.getsignal(signal.SIGTERM)
+        def interrupted(_signum,_frame):
+            raise KeyboardInterrupt
+        signal.signal(signal.SIGTERM,interrupted)
         try:
-            for token in re.split(r"[,\s]+", raw.strip()):
-                if not re.fullmatch(r"[0-9]+(?:-[0-9]+)?",token):
-                    return []
-                first, _, last = token.partition("-")
-                lo, hi = int(first), int(last or first)
-                if not 1 <= lo <= hi <= len(SERVERS):
-                    return []
-                selected.extend(range(lo,hi+1))
-        except ValueError:
-            return []
-        return list(dict.fromkeys(selected))
-    title_banner()
-    short_note("Enter — вариант по умолчанию; q — выход на любом этапе.")
-    args = []
-    region = choose("01 / ГЕОГРАФИЯ", ["Москва", "Москва и Реутов", "Все 15 регионов", "Выбрать города вручную",
-        "Европейская часть (7 узлов)", "Урал и Сибирь (4 узла)", "Дальний Восток (4 узла)"])
-    if region == 2:
-        args += ["--server","msk","--server","reutov"]
-    elif region == 3:
-        args += ["--all"]
-    elif region == 4:
-        listing = Table(["№","Город","Узел"],[3,24,30],[2,12,14],right=(0,))
-        listing.start()
-        for i, (_,city,host,*_) in enumerate(SERVERS,1):
-            listing.row([i,city,host])
-        listing.finish()
-        raw = ask("Номера через запятую или диапазон (1,3,7-10)", "1", lambda x: bool(city_numbers(x)))
-        for i in city_numbers(raw):
-            args += ["--server",SERVERS[i-1][0]]
-    elif region in (5,6,7):
-        group = {5:SERVERS[:7],6:SERVERS[7:11],7:SERVERS[11:]}[region]
-        for server in group:
-            args += ["--server",server[0]]
-    family = choose("02 / СЕМЕЙСТВО IP", ["IPv4 + IPv6","Только IPv4","Только IPv6"])
-    if family != 1:
-        args.append("-4" if family == 2 else "-6")
-    profile = choose("03 / РЕЖИМ И ПОЛНОТА", [
-        "Быстрый — TCP-дуплекс, один замер на IP",
-        "Обычный — дуплекс + отдельные отдача и приём",
-        "Полный — TCP 1/N потоков + дуплекс + UDP",
-        "Максимальный — все TCP-направления 1/4/N + два уровня UDP",
-        "Только отдача TCP", "Только приём TCP",
-        "Только доступность (DNS / TCP / ICMP)",
-        "Настроить вручную"], default="2")
-    flags = {1:"--quick",2:"--standard",3:"--full",4:"--max",5:"--upload",6:"--download",7:"--precheck"}
-    if profile in flags:
-        args.append(flags[profile])
-    if profile == 8:
-        d = choose("04 / НАПРАВЛЕНИЕ TCP", ["Дуплекс и раздельные замеры","Только дуплекс","Только отдача","Только приём"])
-        args += {1:[],2:["--bidir"],3:["--upload"],4:["--download"]}[d]
-        if choose("UDP",["Без UDP","UDP в выбранных направлениях"]) == 2:
-            args.append("--udp")
-    if profile != 7:
-        section("ПАРАМЕТРЫ ИЗМЕРЕНИЯ")
-        args += ["-t",integer("Секунд на замер (1–300)",5 if profile==1 else 10,1,300)]
-        args += ["-P",integer("TCP-потоки (1–32)",8 if profile==4 else 4,1,32)]
-        if profile in (3,4) or "--udp" in args:
-            args += ["--udp-rate", ask("Целевой лимит UDP", "250M" if profile==4 else "100M",
-                        lambda x: bool(re.fullmatch(r"[1-9][0-9]{0,8}[KMG]?",x)))]
-        if profile == 8:
-            if choose("ZERO-COPY",["Обычный TCP","Zero-copy (-Z)"]) == 2:
-                args.append("--zero-copy")
-            args += ["--omit",integer("Разогрев TCP, секунд (0–30)",0,0,30)]
-        args += ["--retries",integer("Повторов при занятости (0–20)",5,0,20)]
-    if choose("ДИАГНОСТИКА ICMP",["Измерить пинг после скорости","Не измерять пинг"]) == 2:
-        args.append("--no-ping")
-    if choose("СОХРАНЕНИЕ ОТЧЁТА",["Только терминал","CSV, JSON и журналы в ./mts-reports"]) == 2:
-        args += ["--out","mts-reports"]
-    a = parse_args(args)
-    servers = select_servers(a)
-    count = len(plan_tasks(servers,a))
-    section("ПОДТВЕРЖДЕНИЕ")
-    settings_table(a, servers, count)
-    if not a.precheck:
-        short_note("TCP без ограничения скорости; тест расходует сетевой трафик. Время ожидания BUSY не включено.","33")
-    confirm = choose("ЗАПУСК",["Начать тестирование","Вернуться к началу","Отмена"])
-    if confirm == 1:
-        return a
-    if confirm == 3:
-        raise KeyboardInterrupt
-    return None
+            tty.setcbreak(fd,termios.TCSANOW)
+            while True:
+                key=os.read(fd,1)
+                if not key or key in (b"q",b"Q",b"\x04"):
+                    raise KeyboardInterrupt
+                if key in (b"b",b"B"):
+                    raise BackMenu
+                if key in (b"\r",b"\n"):
+                    print("  "+paint("✓","1;32")+" "+options[active-1][0],flush=True)
+                    return active
+                old=active
+                if key==b"\x1b":
+                    extra=b""
+                    deadline=time.monotonic()+0.08
+                    while len(extra)<8 and time.monotonic()<deadline and select.select([fd],[],[],max(0,deadline-time.monotonic()))[0]:
+                        extra+=os.read(fd,1)
+                        if extra[-1:] in b"ABCD~HF":
+                            break
+                    if extra.endswith(b"A"):
+                        active=(active-2)%len(options)+1
+                    elif extra.endswith(b"B"):
+                        active=active%len(options)+1
+                    elif not extra:
+                        raise BackMenu
+                elif key in (b"k",b"K"):
+                    active=(active-2)%len(options)+1
+                elif key in (b"j",b"J"):
+                    active=active%len(options)+1
+                elif b"1"<=key<=b"9" and int(key)<=len(options):
+                    active=int(key)
+                if active!=old:
+                    updated=self.option_lines(options,active)
+                    # Cursor starts below the help line. Height is independent of selection.
+                    sys.stdout.write(f"\033[{len(lines)+1}A\r")
+                    for text in updated:
+                        sys.stdout.write("\033[2K"+text+"\n")
+                    sys.stdout.write("\033[2K"+paint("  ↑/↓ или цифра · Enter — выбрать · b — назад · q — выход","90")+"\n")
+                    sys.stdout.flush()
+                    lines=updated
+        finally:
+            try:
+                termios.tcsetattr(fd,termios.TCSADRAIN,attrs)
+            finally:
+                signal.signal(signal.SIGTERM,previous_term)
 
+def city_numbers(raw):
+    selected=[]
+    try:
+        for token in re.split(r"[,\s]+",raw.strip()):
+            if not re.fullmatch(r"[0-9]{1,2}(?:-[0-9]{1,2})?",token):
+                return []
+            first,_,last=token.partition("-")
+            lo,hi=int(first),int(last or first)
+            if not 1<=lo<=hi<=len(SERVERS):
+                return []
+            selected.extend(range(lo,hi+1))
+    except ValueError:
+        return []
+    return list(dict.fromkeys(selected))
+
+def profile_options(region_args, family_args):
+    variants=[
+        ("I   ■□□□  Быстрый", "--quick", "32", "P4 дуплекс, 5 с. Одновременная скорость, без отдельных пиков."),
+        ("II  ■■□□  Обычный", "--standard", "36", "P4 дуплекс и отдельные ↑/↓, 10 с. Рекомендуется."),
+        ("III ■■■□  Полный", "--full", "35", "P1/P4 TCP, дуплекс, UDP 100M. Потери и джиттер."),
+        ("IV  ■■■■  Максимальный", "--max", "33", "P1/P4/P8 все направления, UDP 125/250M, zero-copy."),
+        ("Только отдача", "--upload", "39", "TCP P4; отдельная скорость."),
+        ("Только приём", "--download", "39", "TCP P4; отдельная скорость."),
+        ("Доступность без нагрузки", "--precheck", "32", "DNS, TCP-порт и ICMP; без передачи тестового трафика."),
+        ("Свои параметры", "", "39", "Направления, время, потоки, UDP и zero-copy.")
+    ]
+    options=[]
+    for label,flag,color,desc in variants:
+        if flag:
+            a=parse_args([*region_args,*family_args,flag])
+            tasks=plan_tasks(select_servers(a),a)
+            seconds=sum(task_seconds(t,a) for t in tasks)
+            desc += f"  •  {len(tasks)} зам. / "+(duration(seconds) if not a.precheck else "без нагрузки")
+        options.append((label,desc,color))
+    return options
+
+def traffic_estimate(tasks,a):
+    # Illustrative volume if each TCP direction actually achieves 1 Gbit/s.
+    tcp_seconds=sum(task_seconds(t,a)*(2 if t["mode"]=="bidir" else 1)
+                    for t in tasks if t["protocol"]=="TCP" and t["mode"]!="check")
+    udp_bytes=0
+    for task in tasks:
+        if task["protocol"]=="UDP":
+            target=task.get("udp_rate") or a.udp_rate
+            bps=int(target.rstrip("KMG"))*{"K":1000,"M":10**6,"G":10**9}.get(target[-1],1)
+            udp_bytes+=bps*a.time/8
+    return tcp_seconds*1e9/8+udp_bytes
+
+def interactive_menu(terminal,info=None,client_available=True):
+    info=route_info() if info is None else info
+    menu=Menu(terminal)
+    title_banner()
+    short_note("Enter — по умолчанию; b — назад; q — отмена.","90")
+    network_lines(info)
+    if not client_available:
+        short_note("iPerf3 не установлен. Для нагрузочных замеров: apt install -y iperf3. Проверка доступности работает без него.","1;33")
+    # Wizard stages are independent, with retained previous selections on Back.
+    state={}
+    step=0
+    while True:
+        try:
+            if step==0:
+                region=menu.choose("01 / ГЕОГРАФИЯ",[
+                    ("Москва","1 узел • минимальное время","36"),
+                    ("Москва и Реутов","2 узла • сравнение площадок","39"),
+                    ("Все регионы","15 узлов • полный географический охват","33"),
+                    ("Выбрать вручную","Любое количество узлов и диапазоны","39"),
+                    "Европейская часть (7 узлов)","Урал и Сибирь (4 узла)","Дальний Восток (4 узла)"],
+                    default=state.get("region",1))
+                args=[]
+                if region==2:
+                    args=["--server","msk","--server","reutov"]
+                elif region==3:
+                    args=["--all"]
+                elif region==4:
+                    menu.heading("ВЫБОР УЗЛОВ")
+                    for i,(_,city,host,*_) in enumerate(SERVERS,1):
+                        short_note(f"{i:>2}. {city}  ·  {host}")
+                    raw=menu.ask("Номера через запятую / диапазоны",state.get("cities","1"),lambda x: bool(city_numbers(x)))
+                    state["cities"]=raw
+                    for i in city_numbers(raw):
+                        args+=["--server",SERVERS[i-1][0]]
+                elif region in (5,6,7):
+                    for server in {5:SERVERS[:7],6:SERVERS[7:11],7:SERVERS[11:]}[region]:
+                        args+=["--server",server[0]]
+                state.update(region=region,region_args=args)
+            elif step==1:
+                recommended=auto_family(info)
+                def family_option(family):
+                    data=info[family]
+                    status={"ready":"маршрут обнаружен","missing":"маршрут не найден; тест может завершиться ошибкой","unknown":"состояние неизвестно"}[data["state"]]
+                    return f"IPv{family}",status, "32" if data["state"]=="ready" else "33"
+                family=menu.choose("02 / СЕМЕЙСТВО IP",[
+                    ("Автоматически",family_label(recommended)+" • исключаем только явно отсутствующий маршрут","36"),
+                    family_option(4),family_option(6),("IPv4 + IPv6 принудительно","Включая отсутствующие локальные маршруты","39")],
+                    default=state.get("family",1),detail="Автовыбор не заменяет фактическую проверку серверов.")
+                fam= {1:recommended,2:4,3:6,4:0}[family]
+                state.update(family=family,family_args=["-"+str(fam)] if fam else ["--both"])
+            elif step==2:
+                profile=menu.choose("03 / УРОВЕНЬ ТЕСТИРОВАНИЯ",profile_options(state["region_args"],state["family_args"]),
+                    default=state.get("profile",2 if client_available else 7),detail="I–IV — полнота, а не процент скорости. Все TCP-тесты без ограничения. Время — для выбранных узлов/IP.")
+                state["profile"]=profile
+            elif step==3:
+                profile=state["profile"]
+                flags={1:"--quick",2:"--standard",3:"--full",4:"--max",5:"--upload",6:"--download",7:"--precheck"}
+                args=[*state["region_args"],*state["family_args"]]
+                if profile in flags:
+                    args.append(flags[profile])
+                if profile==8:
+                    d=menu.choose("НАПРАВЛЕНИЯ TCP",["Дуплекс и раздельные замеры","Только дуплекс","Только отдача","Только приём"],default=state.get("direction",1))
+                    state["direction"]=d
+                    args+={1:[],2:["--bidir"],3:["--upload"],4:["--download"]}[d]
+                    udp=menu.choose("UDP",["Без UDP","UDP в выбранных направлениях"],default=state.get("udp",1))
+                    state["udp"]=udp
+                    if udp==2:
+                        args.append("--udp")
+                a=parse_args(args)
+                if profile!=7:
+                    customize=profile==8 or menu.choose("04 / НАСТРОЙКИ НАГРУЗКИ",[
+                        (f"Рекомендуемые · {a.time} с / P{a.parallel}","Параметры выбранного профиля; ICMP включён, 5 повторов BUSY","36"),
+                        ("Расширенная настройка","Время, потоки, UDP, разогрев, zero-copy и ожидание сервера","39")],default=state.get("customize",1))==2
+                    state["customize"]=2 if customize else 1
+                    if customize:
+                        values=state.setdefault("custom_values",{}).setdefault(profile,{})
+                        def value(flag,prompt,default,lo,hi):
+                            answer=menu.integer(prompt,values.get(flag,default),lo,hi)
+                            values[flag]=answer
+                            args.extend([flag,answer])
+                        menu.heading("ПАРАМЕТРЫ TCP","P1 лучше показывает один поток; P4/P8 могут повысить скорость, но увеличивают нагрузку на CPU и сервер. Длительный тест показывает устойчивость.")
+                        value("-t","Секунд на замер (1–300)",a.time,1,300)
+                        value("-P","TCP-потоки (1–32)",a.parallel,1,32)
+                        if profile in (3,4) or "--udp" in args:
+                            udp_rate=menu.ask("Лимит UDP (например 100M)",values.get("--udp-rate",a.udp_rate),lambda x: bool(re.fullmatch(r"[1-9][0-9]{0,8}[KMG]?",x)))
+                            values["--udp-rate"]=udp_rate
+                            args+=["--udp-rate",udp_rate]
+                        z=menu.choose("ZERO-COPY",["Обычный TCP","Zero-copy (-Z)"],default=values.get("zero",2 if a.zero_copy else 1),
+                            detail="Снижает копирование данных и может помочь при ограничении CPU. Не меняет лимит канала.")
+                        values["zero"]=z
+                        args.append("--zero-copy" if z==2 else "--no-zero-copy")
+                        value("--omit","Разогрев TCP, секунд (0–30)",a.omit,0,30)
+                        value("--retries","Повторов BUSY (0–20)",a.retries,0,20)
+                        value("--retry-delay","Начальная пауза BUSY, с (1–300)",a.retry_delay,1,300)
+                # ICMP and reporting remain independent of profile.
+                report=menu.choose("ДИАГНОСТИКА И ОТЧЁТ",[
+                    ("ICMP после тестов · только экран","Пинг не задерживает начало измерений","36"),
+                    "ICMP + сохранить CSV, JSON и журналы в ./mts-reports",
+                    "Без ICMP · только экран","Без ICMP + сохранить отчёт"],default=state.get("report",1))
+                state["report"]=report
+                if report in (3,4):
+                    args.append("--no-ping")
+                if report in (2,4):
+                    args+=["--out","mts-reports"]
+                state["args"]=args
+            elif step==4:
+                a=parse_args(state["args"])
+                servers=select_servers(a)
+                tasks=plan_tasks(servers,a)
+                menu.heading("05 / ГОТОВО К ЗАПУСКУ")
+                short_note(preset_summary(a,servers,tasks),"1;36")
+                if not a.precheck:
+                    for label,detail in test_plan_details(a,tasks):
+                        short_note(label+"  ·  "+detail,"39")
+                short_note("ICMP  ·  "+("выключен" if a.no_ping else "после измерений")+"  |  Отчёт  ·  "+(a.out or "только экран"),"90")
+                if not a.precheck:
+                    short_note("TCP без ограничения скорости. Дуплекс нагружает оба направления одновременно; раздельные замеры лучше отражают отдельные максимумы.","33")
+                    short_note(f"Ориентир трафика: {human_bytes(traffic_estimate(tasks,a))} при 1 Гбит/с в каждом TCP-направлении + заданный UDP. Фактический объём зависит от скорости.","90")
+                    short_note("Время DNS, ICMP, подключения и ожидания BUSY не включено.","90")
+                confirm=menu.choose("ЗАПУСК",["Начать тестирование","Изменить параметры","Вернуться к географии","Отмена"])
+                if confirm==1:
+                    return a
+                if confirm==2:
+                    step=3
+                    continue
+                if confirm==3:
+                    step=0
+                    continue
+                raise KeyboardInterrupt
+            step+=1
+        except BackMenu:
+            step=max(0,step-1)
+
+def test_plan_details(a,tasks):
+    directions={"bidir":"↕","upload":"↑","download":"↓"}
+    tcp,udp=defaultdict(set),defaultdict(set)
+    for t in tasks:
+        if t["protocol"]=="TCP" and t["mode"]!="check":
+            tcp[t["streams"]].add(t["mode"])
+        elif t["protocol"]=="UDP":
+            udp[t["udp_rate"]].add(t["mode"])
+    order=("bidir","upload","download")
+    arrow=lambda modes: "/".join(directions[m] for m in order if m in modes)
+    lines=[]
+    if tcp:
+        lines.append(("TCP",", ".join(f"P{n} {arrow(modes)}" for n,modes in sorted(tcp.items()))+
+                      (" · zero-copy" if a.zero_copy else "")+(f" · разогрев {a.omit} с" if a.omit else "")))
+    if udp:
+        def target_label(target):
+            if target.isdigit():
+                return f"{int(target)/1e6:g}M"
+            return target
+        lines.append(("UDP",", ".join(f"{target_label(target)} {arrow(modes)}" for target,modes in udp.items())+" · лимит отправителя"))
+    lines.append(("Очередь",f"до {a.retries} повторов BUSY · пауза от {a.retry_delay} с"))
+    return lines
+
+def preset_summary(a,servers,tasks):
+    return (f"{len(servers)} узл. · {family_label(a.family)} · "+
+            ("Доступность" if a.precheck else PROFILES[a.profile]+(" / "+LABEL[a.mode] if a.mode else ""))+
+            f" · {len(tasks)} зам."+
+            ("" if a.precheck else f" · {duration(sum(task_seconds(t,a) for t in tasks))} · {a.time} с / P{a.parallel}"))
 
 def select_servers(a):
     if not a.server:
@@ -749,8 +1080,9 @@ def run_queue(tasks, a, runner, rows, clock=time.monotonic, sleep=time.sleep, on
             index = next((i for i,(t,_) in enumerate(queue) if ready[t["code"]] <= now),None)
             if index is None:
                 wait = max(0.1,min(ready[t["code"]] for t,_ in queue)-now)
-                progress.update(queue[0][0],done+1,"Ждём "+str(math.ceil(wait))+"с")
-                sleep(wait)
+                next_task=min(queue,key=lambda item:ready[item[0]["code"]])[0]
+                progress.update(next_task,done+1,"Жд "+str(math.ceil(wait))+"с")
+                sleep(min(wait,1.0) if progress.live else wait)
                 continue
             task, attempt = queue.pop(index)
             progress.update(task,done+1,"Тест "+str(attempt))
@@ -777,9 +1109,9 @@ def run_queue(tasks, a, runner, rows, clock=time.monotonic, sleep=time.sleep, on
 def summarize(rows, endpoints, elapsed, a):
     section("ИТОГОВАЯ СВОДКА")
     counts = Counter(r["status"] for r in rows)
-    key_value_table([("Всего замеров",str(len(rows))),("Успешно",str(counts["OK"])),
-                     ("Заняты после повторов",str(counts["BUSY"]))]+
-                    [(ST.get(k,k),str(v)) for k,v in counts.items() if k not in ("OK","BUSY")])
+    key_value_table([("Всего замеров",(str(len(rows)),"1;36")),("Успешно",(str(counts["OK"]),"1;32")),
+                     ("Заняты после повторов",(str(counts["BUSY"]),"33" if counts["BUSY"] else "90"))]+
+                    [(ST.get(k,k),(str(v),PALETTE.get(k,"33"))) for k,v in counts.items() if k not in ("OK","BUSY")])
     tcp_rows = [r for r in rows if r["protocol"] == "TCP" and r["mode"] in ("upload", "download")]
     tcp = [r for r in tcp_rows if r["status"] == "OK"]
     if a.precheck:
@@ -903,16 +1235,14 @@ def key_value_table(items):
 
 def title_banner():
     title = f"МТС  /  iPerf3  •  v{VERSION}"
-    print(paint("╔"+"═"*(WIDTH-2)+"╗","36"))
-    for chunk in wrap_cell(title,WIDTH-4):
-        print(paint("║ "+pad(chunk,WIDTH-4)+" ║","1;36"))
-    print(paint("╚"+"═"*(WIDTH-2)+"╝","36"))
+    print(paint("  "+title,"1;36"),flush=True)
+    print(paint("  "+"━"*max(1,min(60,WIDTH-4)),"36"),flush=True)
 
 def settings_table(a,servers,count):
     items = [
         ("Регионы", f"{len(servers)} из {len(SERVERS)}" if len(servers)>3 else ", ".join(s[1] for s in servers)),
         ("IP / порт", ("IPv"+str(a.family) if a.family else "IPv4 + IPv6")+f" / {a.port}"),
-        ("Режим","Доступность" if a.precheck else PROFILES[a.profile] + (" / "+LABEL[a.mode] if a.mode else "")),
+        ("Режим",("Доступность" if a.precheck else PROFILES[a.profile] + (" / "+LABEL[a.mode] if a.mode else ""),"1;"+("32" if a.precheck else PROFILE_COLORS[a.profile]))),
         ("Количество замеров",str(count))]
     if not a.precheck:
         items += [("TCP",f"{a.time} с / P{a.parallel}"+(" / zero-copy" if a.zero_copy else "")+(f" / разогрев {a.omit} с" if a.omit else "")),
@@ -926,19 +1256,32 @@ def settings_table(a,servers,count):
 def save(out, rows, endpoints, elapsed, a):
     if not out:
         return
-    with (out/"summary.csv").open("w", encoding="utf-8", newline="") as f:
-        writer = csv.DictWriter(f, fieldnames=FIELDS, extrasaction="ignore")
-        writer.writeheader()
-        writer.writerows(rows)
-    (out/"summary.json").write_text(json.dumps({"version": VERSION, "elapsed_seconds": elapsed,
-        "parameters": vars(a), "endpoints": endpoints, "results": rows}, ensure_ascii=False, indent=2), encoding="utf-8")
+    csv_tmp=out/".summary.csv.tmp"
+    json_tmp=out/".summary.json.tmp"
+    try:
+        with csv_tmp.open("w",encoding="utf-8",newline="") as f:
+            writer=csv.DictWriter(f,fieldnames=FIELDS,extrasaction="ignore")
+            writer.writeheader()
+            writer.writerows(rows)
+        json_tmp.write_text(json.dumps({"version":VERSION,"elapsed_seconds":elapsed,
+            "parameters":vars(a),"endpoints":endpoints,"results":rows},ensure_ascii=False,indent=2),encoding="utf-8")
+        os.replace(csv_tmp,out/"summary.csv")
+        os.replace(json_tmp,out/"summary.json")
+    finally:
+        for path in (csv_tmp,json_tmp):
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                pass
+
 
 def main(argv):
     global COLOR, WIDTH, LIVE
     started = time.monotonic()
     a = parse_args(argv)
     WIDTH = min(112,max(25,shutil.get_terminal_size((80,24)).columns-1))
-    COLOR = sys.stdout.isatty() and not a.no_color and "NO_COLOR" not in os.environ and os.environ.get("TERM")!="dumb"
+    COLOR = not a.no_color and (a.color=="always" or (a.color=="auto" and sys.stdout.isatty() and "NO_COLOR" not in os.environ and os.environ.get("TERM")!="dumb"))
+    net=None
     if (not argv or a.interactive) and not a.non_interactive and sys.stdout.isatty():
         try:
             tty = open("/dev/tty","r",encoding="utf-8")
@@ -948,9 +1291,11 @@ def main(argv):
             try:
                 with tty:
                     while True:
-                        selected = interactive_menu(tty)
+                        net=route_info()
+                        selected = interactive_menu(tty,net,client_available=bool(shutil.which("iperf3")))
                         if selected:
                             selected.no_color = a.no_color
+                            selected.color = a.color
                             selected.no_live = a.no_live
                             a = selected
                             break
@@ -971,6 +1316,9 @@ def main(argv):
             t.row([code,city,host])
         t.finish()
         return 0
+    if a.family is None:
+        net=net if net is not None else route_info()
+        a.family=auto_family(net)
     try:
         servers = select_servers(a)
     except ValueError as e:
@@ -986,13 +1334,15 @@ def main(argv):
         try:
             root.mkdir(parents=True,exist_ok=True)
             out = root/f"mts-{stamp}-{os.getpid()}"
-            out.mkdir()
+            out.mkdir(mode=0o700)
         except OSError as e:
             print(f"Ошибка создания каталога: {e}",file=sys.stderr)
             return 2
     planned = plan_tasks(servers,a)
     title_banner()
     settings_table(a,servers,len(planned))
+    if net is not None:
+        short_note("Выбранные семейства: "+family_label(a.family)+" · по локальной маршрутизации (или вручную).","36")
     streaming = False
     if not a.precheck:
         try:
@@ -1066,5 +1416,12 @@ def main(argv):
     return 0 if rows and all(r["status"]=="OK" for r in rows) else 1
 
 if __name__ == "__main__":
-    sys.exit(main(sys.argv[1:]))
+    try:
+        sys.exit(main(sys.argv[1:]))
+    except KeyboardInterrupt:
+        print("\nОтменено.",file=sys.stderr)
+        sys.exit(130)
+    except BrokenPipeError:
+        # Prevent further network activity if the output consumer closes its pipe.
+        sys.exit(141)
 PYTHON
