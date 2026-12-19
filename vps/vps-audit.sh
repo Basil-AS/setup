@@ -197,6 +197,28 @@ label_ru(){ case "$1" in
 'Claude IPv4 CF trace') echo 'Claude IPv4 · CDN';;
 'Claude IPv6 CF trace') echo 'Claude IPv6 · CDN';;
 *) echo "$1";; esac; }
+label_en(){ case "$1" in
+ 'Частота CPU (видимая)') printf '%s\n' 'Visible CPU clock';;
+ 'Память (данные DMI)') printf '%s\n' 'Guest DMI memory';;
+ 'Сетевой адаптер') printf '%s\n' 'Network interface';;
+ 'Тип накопителя') printf '%s\n' 'Disk type caveat';;
+ 'Группы модулей') printf '%s\n' 'Kernel modules';;
+ 'ПРОВЕРКА ИНТЕРНЕТ-СВЯЗНОСТИ') printf '%s\n' 'Internet connectivity';;
+ 'Методика') printf '%s\n' 'Method';;
+ 'Сервисы') printf '%s\n' 'Services';;
+ 'IPv4 / IPv6 (выход)') printf '%s\n' 'Outbound IPv4 / IPv6';;
+ 'VPN маршрутизация 4/6') printf '%s\n' 'VPN forwarding 4/6';;
+ 'Региональные проверки') printf '%s\n' 'Service region probes';;
+ 'Ответов DNSBL') printf '%s\n' 'DNSBL lookups';;
+ 'Внимание: AmneziaWG') printf '%s\n' 'Attention: AmneziaWG';;
+ 'Внимание: IPv6 VPN') printf '%s\n' 'Attention: IPv6 VPN';;
+ 'Ограничение оценки') printf '%s\n' 'Interpretation limit';;
+ 'Нагрузочные тесты') printf '%s\n' 'Load benchmarks';;
+ 'Время выполнения') printf '%s\n' 'Elapsed time';;
+ 'Устройство TUN') printf '%s\n' 'TUN device';;
+ 'Доступно ОЗУ') printf '%s\n' 'Available RAM';;
+ 'Версия') printf '%s\n' 'Version';;
+ *) printf '%s\n' "$1";; esac; }
 value_ru(){ case "$1" in
 loaded) echo 'загружен';;
 available) echo 'доступен';;
@@ -230,7 +252,7 @@ ui_columns(){
 ui_columns
 row(){
  local label=$1 val=$2 original=$2 color=$R pad=0 leftwidth=30 span=
- if [ "$lang" = ru ]; then label=$(label_ru "$label"); val=$(value_ru "$val"); fi
+ if [ "$lang" = ru ]; then label=$(label_ru "$label"); val=$(value_ru "$val"); else label=$(label_en "$label"); fi
  case "$original" in
  loaded|available|reachable|enabled|device_accessible|true) color=$GN;;
  *unknown*|*unavailable*|*'not detected'*|*not_detected*|*skipped*|*403*|*401*|*429*|false) color=$YL;;
