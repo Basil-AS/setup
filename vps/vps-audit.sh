@@ -355,6 +355,37 @@ for tool in wg wg-quick awg openvpn ipsec strongswan xray sing-box hysteria nft 
  if has "$tool"; then state=available; else state=not_detected; fi
  row "Tool $tool" "$state"; rec "tool_$tool" "$state"
 done
+# Versions are user-visible program versions, not tunnel/protocol capability proof.
+for program in wg awg openvpn xray sing-box hysteria iperf3; do
+ has "$program" || continue
+ case "$program" in
+  openvpn) ver=$("$program" --version 2>/dev/null | head -1);;
+  *) ver=$("$program" version 2>/dev/null | head -1);;
+ esac
+ if [ -z "$ver" ] || [ "$ver" = unknown ]; then
+  ver=$("$program" --version 2>/dev/null | head -1)
+ fi
+ ver=$(printf '%s' "$ver" | cut -c 1-95)
+ [ -n "$ver" ] || ver=unknown
+ row "Версия $program" "$ver"
+ rec "version_$program" "$ver"
+done
+for module in wireguard amneziawg; do
+ if has modinfo; then
+  ver=$(modinfo -F version "$module" 2>/dev/null | head -1)
+  [ -n "$ver" ] && row "Версия модуля $module" "$ver"
+ fi
+done
+# Probe config flags without changing kernel settings. Unknown when config is unavailable.
+kernel_conf="/boot/config-$(uname -r)"
+if [ -r "$kernel_conf" ]; then
+ for flag in CONFIG_WIREGUARD CONFIG_CRYPTO_CHACHA20 CONFIG_CRYPTO_POLY1305 CONFIG_TUN CONFIG_NF_TABLES CONFIG_NF_CONNTRACK CONFIG_NETFILTER_XT_TARGET_TPROXY CONFIG_XFRM CONFIG_INET_ESP CONFIG_IPV6 CONFIG_TCP_CONG_BBR CONFIG_NET_SCH_CAKE CONFIG_TLS CONFIG_VIRTIO_NET; do
+  setting=$(grep -m1 "^$flag=" "$kernel_conf" | cut -d= -f2)
+  [ -n "$setting" ] || setting=unknown
+  row "$flag" "$setting"
+  rec "config_$flag" "$setting"
+ done
+fi
 if [ -e /proc/self/ns/net ]; then row 'Network namespace' available; fi
 cap_hex=$(awk '/^CapEff:/ {print $2}' /proc/self/status 2>/dev/null)
 if [[ "$cap_hex" =~ ^[[:xdigit:]]+$ ]]; then
@@ -530,7 +561,7 @@ if has mktemp && has curl; then
  fi
 else row Bandwidth 'skipped (--full)'; fi
 if [ -n "$iperf_target" ]; then
- if [ "$mode" != full ]; then
+ if ! profile_heavy; then
   row iperf3 'пропущен: требуется --full'
  elif ! has iperf3 || ! has jq; then
   row iperf3 'пропущен: необходимы iperf3 и jq'
