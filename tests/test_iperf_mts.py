@@ -1,5 +1,6 @@
 """Offline regression suite. No traffic is sent to public servers."""
 import contextlib
+import errno
 import csv
 import io
 import json
@@ -15,6 +16,9 @@ from unittest.mock import patch
 SCRIPT = Path(__file__).resolve().parents[1] / "iperf-mts.sh"
 mts = types.ModuleType("mts")
 exec(compile(SCRIPT.read_text().split("<<'PYTHON'\n", 1)[1].rsplit("\nPYTHON", 1)[0], str(SCRIPT), "exec"), mts.__dict__)
+
+def network(v4="ready",v6="ready"):
+    return {f:{"state":state,"source":None,"dev":None,"addresses":[]} for f,state in ((4,v4),(6,v6))}
 
 def row(mode="upload", proto="TCP"):
     return dict(code="msk", city="Москва", hostname="st.mtsws.net", address="127.0.0.1",
@@ -54,20 +58,145 @@ class TestMTS(unittest.TestCase):
         plan=mts.plan_tasks(mts.SERVERS[:1],a)
         self.assertEqual({x["udp_rate"] for x in plan if x["protocol"]=="UDP"},{"50000000","100000000"})
     def test_menu_defaults(self):
-        with contextlib.redirect_stdout(io.StringIO()):
-            a=mts.interactive_menu(io.StringIO("\n"*10))
+        with contextlib.redirect_stdout(io.StringIO()) as capture:
+            a=mts.interactive_menu(io.StringIO("\n"*6),network())
         self.assertEqual(a.profile,"standard")
         self.assertEqual(mts.select_servers(a)[0][0],"msk")
         self.assertEqual(a.time,10)
+        self.assertEqual(a.family,0)
+        self.assertNotIn("┌",capture.getvalue())
+        self.assertIn("6 зам.",capture.getvalue())
     def test_menu_manual_regions(self):
-        # Geography, selection, family, quick, seconds, streams, retries, ICMP, output, start.
+        # Geography, selection, family, quick, custom, seconds, streams, Z, omit, retries, pause, report, start.
         with contextlib.redirect_stdout(io.StringIO()):
-            a=mts.interactive_menu(io.StringIO("4\n1,3,10-12\n2\n1\n3\n2\n1\n2\n1\n1\n"))
+            a=mts.interactive_menu(io.StringIO("4\n1,3,10-12\n2\n1\n2\n3\n2\n1\n0\n1\n15\n3\n1\n"),network())
         self.assertEqual([x[0] for x in mts.select_servers(a)],["msk","spb","nsk","irk","ykt"])
         self.assertEqual((a.family,a.time,a.parallel,a.retries,a.no_ping),(4,3,2,1,True))
     def test_menu_cancel(self):
         with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(KeyboardInterrupt):
-            mts.interactive_menu(io.StringIO("q\n"))
+            mts.interactive_menu(io.StringIO("q\n"),network())
+    def test_menu_back_and_auto(self):
+        # Move back from IP to geography, then choose the automatic IPv4-only route.
+        with contextlib.redirect_stdout(io.StringIO()) as capture:
+            a=mts.interactive_menu(io.StringIO("5\nb\n1\n\n\n\n\n\n"),network(v6="missing"))
+        self.assertEqual(a.family,4)
+        self.assertEqual(len(mts.select_servers(a)),1)
+        self.assertIn("НЕТ МАРШРУТА",capture.getvalue())
+    def test_auto_families(self):
+        for v4,v6,expected in [("ready","missing",4),("missing","ready",6),("ready","ready",0),("ready","unknown",0),("missing","missing",0)]:
+            self.assertEqual(mts.auto_family(network(v4,v6)),expected)
+        self.assertEqual(mts.parse_args(["--both"]).family,0)
+        self.assertIsNone(mts.parse_args(["--auto"]).family)
+    def test_route_detection(self):
+        interfaces=[{"ifname":"eth0","addr_info":[{"scope":"global","local":"192.0.2.10","prefixlen":24},
+             {"scope":"link","local":"fe80::1","prefixlen":64},{"scope":"global","local":"2001:db8::2","tentative":True}]}]
+        def ip_output(cmd,timeout):
+            if "address" in cmd:
+                return types.SimpleNamespace(stdout=json.dumps(interfaces),returncode=0)
+            if "-4" in cmd:
+                return types.SimpleNamespace(stdout=json.dumps([{"prefsrc":"192.0.2.10","dev":"eth0"}]),returncode=0)
+            return types.SimpleNamespace(stdout="",returncode=1)
+        with patch.object(mts.shutil,"which",return_value="/mock/ip"),patch.object(mts,"output_of",side_effect=ip_output),patch.object(mts.socket,"socket",side_effect=OSError(errno.ENETUNREACH,"mock")):
+            info=mts.route_info()
+        self.assertEqual(info[4]["source"],"192.0.2.10")
+        self.assertEqual(info[4]["dev"],"eth0")
+        self.assertEqual(info[6]["addresses"],[])
+        self.assertEqual(info[6]["state"],"missing")
+    def test_route_fallback(self):
+        with patch.object(mts.shutil,"which",return_value=None),patch.object(mts.socket,"socket",side_effect=OSError(errno.EACCES,"mock")):
+            self.assertEqual(mts.auto_family(mts.route_info()),0)
+    def test_estimate(self):
+        a=mts.parse_args(["--quick","--both"])
+        plan=mts.plan_tasks(mts.SERVERS[:1],a)
+        self.assertEqual(mts.traffic_estimate(plan,a),2.5e9)
+        opts=mts.profile_options(["--all"],["--both"])
+        self.assertIn("390 зам.",opts[3][1])
+        self.assertIn("65 мин",opts[3][1])
+    def test_missing_iperf_menu_defaults_to_check(self):
+        with contextlib.redirect_stdout(io.StringIO()) as capture:
+            a=mts.interactive_menu(io.StringIO("\n"*5),network(),client_available=False)
+        self.assertTrue(a.precheck)
+        self.assertIn("не установлен",capture.getvalue())
+    def test_color_override(self):
+        with contextlib.redirect_stdout(io.StringIO()) as capture, patch.dict(os.environ,{"NO_COLOR":"1","TERM":"dumb"}):
+            self.assertEqual(mts.main(["--list","--color","always"]),0)
+        self.assertIn("\x1b[",capture.getvalue())
+        with contextlib.redirect_stdout(io.StringIO()) as capture:
+            self.assertEqual(mts.main(["--list","--no-color"]),0)
+        self.assertNotIn("\x1b[",capture.getvalue())
+    @unittest.skipUnless(os.name=="posix", "requires POSIX terminal")
+    def test_piped_menu_pty(self):
+        import fcntl
+        import pty
+        import select
+        import signal
+        import struct
+        import termios
+        import time
+        with tempfile.TemporaryDirectory() as d:
+            fake=Path(d)/"iperf3"
+            fake.write_text("#!/bin/sh\nexit 0\n")
+            fake.chmod(0o700)
+            pid,fd=pty.fork()
+            if pid==0:
+                os.environ["TERM"]="xterm-256color"
+                os.environ.pop("NO_COLOR",None)
+                os.environ["PATH"]=d+os.pathsep+os.environ.get("PATH","")
+                fcntl.ioctl(0,termios.TIOCSWINSZ,struct.pack("HHHH",45,112,0,0))
+                os.execlp("bash","bash","-c",'cat "$1" | bash; rc=$?; echo __RESTORED__; stty -a; exit "$rc"',"bash",str(SCRIPT))
+            def read_until(needle,limit=5):
+                deadline=time.monotonic()+limit
+                output=b""
+                while time.monotonic()<deadline:
+                    if select.select([fd],[],[],0.1)[0]:
+                        try:
+                            output+=os.read(fd,65536)
+                        except OSError:
+                            break
+                        if needle.encode() in output:
+                            return output
+                self.fail("Не появился ожидаемый этап: "+needle)
+            reaped=False
+            try:
+                output=read_until("↑/↓ или цифра")
+                self.assertIn(b"\x1b[1;36m",output)
+                os.write(fd,b"\x1b[B\r")
+                read_until("02 / СЕМЕЙСТВО IP")
+                os.write(fd,b"b")
+                read_until("01 / ГЕОГРАФИЯ")
+                os.write(fd,b"1\r")
+                read_until("02 / СЕМЕЙСТВО IP")
+                os.write(fd,b"\r")
+                read_until("03 / УРОВЕНЬ ТЕСТИРОВАНИЯ")
+                os.write(fd,b"\r")
+                read_until("04 / НАСТРОЙКИ НАГРУЗКИ")
+                os.write(fd,b"\r")
+                read_until("ДИАГНОСТИКА И ОТЧЁТ")
+                os.write(fd,b"\r")
+                read_until("05 / ГОТОВО К ЗАПУСКУ")
+                os.write(fd,b"q")
+                tail=read_until("__RESTORED__")
+                deadline=time.monotonic()+5
+                while time.monotonic()<deadline:
+                    if select.select([fd],[],[],0.1)[0]:
+                        try:
+                            tail+=os.read(fd,65536)
+                        except OSError:
+                            break
+                _,status=os.waitpid(pid,0)
+                reaped=True
+                self.assertEqual(os.waitstatus_to_exitcode(status),130)
+                stty=tail.decode(errors="replace").split("__RESTORED__",1)[-1]
+                self.assertRegex(stty,r"(?<!-)\bicanon\b")
+                self.assertRegex(stty,r"(?<!-)\becho\b")
+            finally:
+                if not reaped:
+                    try:
+                        os.kill(pid,signal.SIGKILL)
+                        os.waitpid(pid,0)
+                    except OSError:
+                        pass
+                os.close(fd)
     def test_stream(self):
         events=[{"event":"start","data":{}},{"event":"interval","data":{"sum":summary(100e6)}},
                 {"event":"end","data":{"sum_sent":summary(100e6),"sum_received":summary(90e6)}}]
@@ -210,7 +339,7 @@ class TestMTS(unittest.TestCase):
             return types.SimpleNamespace(stdout=data(end),stderr="",returncode=0)
         for cols in (48,60,80,120):
             with self.subTest(cols=cols), contextlib.redirect_stdout(io.StringIO()) as capture, patch.dict(os.environ,{"COLUMNS":str(cols)}), patch.object(mts.shutil,"which",return_value="/mock/tool"), patch.object(mts,"resolve",side_effect=lambda host,fam:("OK",["192.0.2.1" if fam==4 else "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff"])), patch.object(mts,"ping",return_value=(None,100)), patch.object(mts,"output_of",side_effect=proc):
-                self.assertEqual(mts.main(["--full","--server","msk","--server","pk"]),0)
+                self.assertEqual(mts.main(["--full","--both","--server","msk","--server","pk"]),0)
             lines=capture.getvalue().splitlines()
             too_long=[l for l in lines if mts.visible_width(l)>max(25,min(112,cols-1))]
             self.assertFalse(too_long,too_long)
