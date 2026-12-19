@@ -2,32 +2,114 @@
 # VPS Audit: bounded, read-only-first Linux VPS inspection.
 set -u
 export LC_ALL=C
-mode=quick; json=; family_filter=; bind=; proxy=; browser=0; browser_dir=; lang=ru; iperf_target=
+mode=quick; json=; family_filter=; bind=; proxy=; browser=0; browser_dir=; lang=auto; iperf_target=
+services_level=auto; interactive=auto; color_choice=auto; argv_count=$#
 while [ "$#" -gt 0 ]; do
  x=$1; shift
  case "$x" in
- --quick) mode=quick;; --full) mode=full;;
+ --quick) mode=quick;; --standard) mode=standard;; --full) mode=full;; --max) mode=max;;
+ --interactive) interactive=yes;; --non-interactive) interactive=no;;
+ --services=basic|--services=popular|--services=all|--services=none) services_level=${x#*=};;
+ --color=auto|--color=always|--color=never) color_choice=${x#*=};;
  --json) json=-;; --json=*) json=$(printf %s "$x" | cut -d= -f2-);;
  --ipv4) family_filter=4;; --ipv6) family_filter=6;;
- --lang=ru|--ru) lang=ru;; --lang=en|--en) lang=en;;
+ --lang=ru|--ru) lang=ru;; --lang=en|--en) lang=en;; --lang=auto) lang=auto;;
  --interface=*) bind=$(printf %s "$x" | cut -d= -f2-);;
  --interface) [ "$#" -gt 0 ] || exit 2; bind=$1; shift;;
  --proxy=*) proxy=$(printf %s "$x" | cut -d= -f2-);;
  --proxy) [ "$#" -gt 0 ] || exit 2; proxy=$1; shift;;
  --browser) browser=1;; --browser-dir=*) browser_dir=$(printf %s "$x" | cut -d= -f2-); browser=1;;
  --iperf=*) iperf_target=$(printf %s "$x" | cut -d= -f2-);;
- --no-color) export NO_COLOR=1;;
+ --no-color) export NO_COLOR=1; color_choice=never;;
  --help|-h)
- echo 'Usage: bash vps-audit.sh [--quick|--full] [--json[=FILE]] [--ipv4|--ipv6] [--lang=ru|en] [--interface IFACE_OR_IP] [--proxy socks5h://HOST:PORT] [--browser]'
- echo 'По умолчанию: русский интерфейс, без установки пакетов и изменения сети.'
- echo '--quick: быстрая диагностика; --full: ограниченные нагрузочные тесты.'
- echo '--json: только машиночитаемый JSON в stdout; --json=FILE: отчёт в файл.'
- echo '--ipv4 / --ipv6: проверять одно семейство; --lang=en: English.\n--iperf=HOST:PORT (только --full): TCP и UDP по указанному серверу.'
- echo 'Пример: curl -fsSL <REVIEWED_SCRIPT_URL> | bash -s -- --full'
- exit 0;;
+  printf '%s\n' 'VPS Audit — usage / справка'
+  printf '%s\n' '  --quick | --standard | --full | --max'
+  printf '%s\n' '  --interactive | --non-interactive'
+  printf '%s\n' '  --services=basic|popular|all|none'
+  printf '%s\n' '  --lang=auto|ru|en  --color=auto|always|never'
+  printf '%s\n' '  --ipv4 | --ipv6  --json[=FILE]  --no-color'
+  printf '%s\n' '  --interface=IFACE_OR_IP  --proxy=socks5h://HOST:PORT'
+  printf '%s\n' '  --iperf=HOST:PORT   --browser [--browser-dir=PATH]'
+  printf '%s\n' '  No args: interactive TTY wizard; non-TTY defaults to quick.'
+  printf '%s\n' '  Quick: inventory; Standard: wider services; Full/Max: bounded load.'
+  exit 0;;
  *) echo "Неизвестный параметр: $x" >&2; exit 2;;
  esac
 done
+# Preserve caller locale before deterministic parsing overrides.
+requested_locale=$(printf '%s' "${LC_ALL:-${LC_MESSAGES:-${LANG:-C}}}" | tr '[:upper:]' '[:lower:]')
+if [ "$lang" = auto ]; then
+ case "$requested_locale" in ru*|ru_*|ru-*) lang=ru;; *) lang=en;; esac
+fi
+profile_heavy(){ [ "$mode" = full ] || [ "$mode" = max ]; }
+profile_at_least_standard(){ [ "$mode" != quick ]; }
+choose_tty(){
+ local prompt=$1 default=$2 options=$3 answer
+ while :; do
+  printf '\n%s\n' "$prompt" >&9
+  printf '%s\n' "$options" >&9
+  printf '[%s] > ' "$default" >&9
+  IFS= read -r answer <&9 || return 130
+  answer=${answer:-$default}
+  case "$answer" in q|Q|quit|exit|й|Й) return 130;; esac
+  case "$answer" in [1-9]) REPLY=$answer; return 0;; esac
+  printf '%s\n' 'Invalid choice / Неверный выбор' >&9
+ done
+}
+run_wizard(){
+ exec 9<>/dev/tty || return 2
+ printf '\n%s\n' '━━━━━━━━  VPS AUDIT  •  SETUP / НАСТРОЙКА  ━━━━━━━━' >&9
+ printf '%s\n' 'Enter: recommended · q: exit / выход' >&9
+ if [ "$lang" = ru ]; then
+  choose_tty '01 / ПОЛНОТА ТЕСТА' 2 \
+'1  ✓ Быстрый      Только обзор · минимальная нагрузка
+2  ◆ Обычный      Обзор + расширенные сайты · без fio (рекомендуется)
+3  ◈ Полный       CPU/крипто/диск/сеть + репутация · нагрузка
+4  ★ Максимум     Увеличенные лимиты и полный каталог · максимальная нагрузка' || return $?
+ else
+  choose_tty '01 / TEST PROFILE' 2 \
+'1  ✓ Quick        Inventory + lightweight websites
+2  ◆ Standard     Wider service checks, no disk benchmark (recommended)
+3  ◈ Full         CPU, crypto, disk, throughput and reputation
+4  ★ Maximum      Larger bounded tests and complete catalog' || return $?
+ fi
+ case "$REPLY" in 1) mode=quick;;2) mode=standard;;3) mode=full;;4) mode=max;; esac
+ choose_tty '02 / IP FAMILY / СЕМЕЙСТВО IP' 1 \
+'1  IPv4 + IPv6
+2  Только IPv4 / IPv4 only
+3  Только IPv6 / IPv6 only' || return $?
+ case "$REPLY" in 1) family_filter=;;2) family_filter=4;;3) family_filter=6;; esac
+ choose_tty '03 / СЕРВИСЫ / SERVICES' 2 \
+'1  Базовые / Basic: Google, ChatGPT, Claude, Gemini, YouTube
+2  Популярные / Popular: + Netflix, Disney+, Spotify, Prime, Twitch...
+3  Все / All: расширенный каталог + экспериментальные сигналы
+4  Без сервисов / None (только системные проверки)' || return $?
+ case "$REPLY" in 1) services_level=basic;;2) services_level=popular;;3) services_level=all;;4) services_level=none;; esac
+ if profile_heavy; then
+  choose_tty '04 / НАГРУЗКА И РЕСУРСЫ / LOAD' 1 \
+'1  Рекомендованные пределы / Use profile limits
+2  Назад к стандартному режиму / Downgrade to standard
+3  Только обзор / Downgrade to quick' || return $?
+  case "$REPLY" in 2) mode=standard;;3) mode=quick;; esac
+ fi
+ choose_tty '05 / ПОДТВЕРЖДЕНИЕ / CONFIRM' 1 \
+'1  ▶ Запустить / Start
+2  ✕ Отмена / Cancel' || return $?
+ [ "$REPLY" = 1 ] || return 130
+ exec 9>&-
+ return 0
+}
+if [ "$interactive" = yes ] || { [ "$interactive" = auto ] && [ "$argv_count" -eq 0 ] && [ -t 1 ] && [ -r /dev/tty ]; }; then
+ if ! run_wizard; then
+  printf '%s\n' 'Отменено / Cancelled.' >&2
+  exit 130
+ fi
+fi
+if [ "$services_level" = auto ]; then
+ case "$mode" in quick) services_level=basic;;standard) services_level=popular;;*) services_level=all;; esac
+fi
+if [ "$color_choice" = never ]; then export NO_COLOR=1; fi
+if [ "$color_choice" = always ]; then export VPS_FORCE_COLOR=1; fi
 if [ -n "$proxy" ] && [[ "$proxy" != socks5h://* && "$proxy" != socks5://* ]]; then
  echo "Поддерживаются только адреса SOCKS5" >&2; exit 2
 fi
@@ -46,7 +128,7 @@ has(){ command -v "$1" >/dev/null 2>&1; }
 if [ "$lang" = ru ] && has locale && locale -a 2>/dev/null | grep -qiE '^(C\.utf8|C\.UTF-8)$'; then
  export LC_ALL=C.UTF-8
 fi
-if [ -t 1 ] && [ -z "$(printenv NO_COLOR 2>/dev/null)" ] && [ "$(printenv TERM 2>/dev/null)" != dumb ]; then
+if { [ -t 1 ] || [ "${VPS_FORCE_COLOR:-}" = 1 ]; } && [ -z "$(printenv NO_COLOR 2>/dev/null)" ] && [ "$(printenv TERM 2>/dev/null)" != dumb ]; then
  CY=$'\033[1;36m'; GN=$'\033[1;32m'; YL=$'\033[1;33m'
  RD=$'\033[1;31m'; DM=$'\033[2m'; B=$'\033[1m'; R=$'\033[0m'
 else CY= GN= YL= RD= DM= B= R=; fi
