@@ -3,6 +3,8 @@ import contextlib
 import csv
 import io
 import json
+import re
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -115,6 +117,46 @@ class TestMTS(unittest.TestCase):
     def test_dns_failure(self):
         with contextlib.redirect_stdout(io.StringIO()), patch.object(mts.shutil,"which",return_value="/mock/iperf3"), patch.object(mts,"resolve",return_value=("NO_DNS",[])):
             self.assertEqual(mts.main(["-6"]),1)
+
+    def test_table_width_and_colors(self):
+        for terminal in (38, 60, 79, 112):
+            with self.subTest(terminal=terminal), contextlib.redirect_stdout(io.StringIO()) as capture, patch.object(mts,"COLOR",True):
+                t=mts.Table(["Город","IP","Адрес / DNS","RTT, мс","Потери"],[24,4,39,9,9],[13,4,13,7,7],right=(3,4),width=terminal)
+                t.start()
+                t.row(["Москва","IPv4",("192.0.2.1","32"),"1,35","0,0%"])
+                t.row(["Петропавловск-Камчатский","IPv6",("2001:db8:ffff:ffff:ffff:ffff:ffff:ffff","32"),("Нет отв.","33"),"100,0%"])
+                t.finish()
+            lines=[re.sub(r"\x1b\[[0-9;]*m","",l) for l in capture.getvalue().splitlines()]
+            self.assertTrue(all(mts.visible_width(l)<=terminal for l in lines),lines)
+            if not t.vertical:
+                positions=[tuple(i for i,c in enumerate(l) if c=="│") for l in lines if "│" in l]
+                self.assertTrue(all(p==positions[0] for p in positions))
+                self.assertEqual(len(set(map(mts.visible_width,lines))),1)
+    def test_ping_loss(self):
+        output="3 packets transmitted, 0 received, 100% packet loss, time 2000ms"
+        with patch.object(mts.shutil,"which",return_value="/mock/ping"), patch.object(mts,"output_of",return_value=types.SimpleNamespace(stdout=output)):
+            self.assertEqual(mts.ping("192.0.2.1",4),(None,100))
+    def test_ping_partial_timeout(self):
+        error=subprocess.TimeoutExpired("ping",6,output=b"3 packets transmitted, 0 received, 100% packet loss")
+        with patch.object(mts.shutil,"which",return_value="/mock/ping"), patch.object(mts,"output_of",side_effect=error):
+            self.assertEqual(mts.ping("192.0.2.1",4),(None,100))
+    def test_full_report_terminal_width(self):
+        def proc(cmd,timeout):
+            if "--version" in cmd:
+                return types.SimpleNamespace(stdout="iperf 3.test",stderr="",returncode=0)
+            end={"sum_sent":summary(100e6,10000000),"sum_received":summary(90e6),
+                 "sum_sent_bidir_reverse":summary(90e6,10000000),"sum_received_bidir_reverse":summary(80e6)}
+            if "-u" in cmd:
+                end["sum_received"].update(lost_percent=0.1,jitter_ms=0.2)
+            return types.SimpleNamespace(stdout=data(end),stderr="",returncode=0)
+        for cols in (48,60,80,120):
+            with self.subTest(cols=cols), contextlib.redirect_stdout(io.StringIO()) as capture, patch.dict(os.environ,{"COLUMNS":str(cols)}), patch.object(mts.shutil,"which",return_value="/mock/tool"), patch.object(mts,"resolve",side_effect=lambda host,fam:("OK",["192.0.2.1" if fam==4 else "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff"])), patch.object(mts,"ping",return_value=(None,100)), patch.object(mts,"output_of",side_effect=proc):
+                self.assertEqual(mts.main(["--full","--server","msk","--server","pk"]),0)
+            lines=capture.getvalue().splitlines()
+            too_long=[l for l in lines if mts.visible_width(l)>max(25,min(112,cols-1))]
+            self.assertFalse(too_long,too_long)
+            self.assertIn("Адрес / DNS",capture.getvalue())
+            self.assertIn("100,0%",capture.getvalue())
 
 if __name__=="__main__":
     unittest.main()
