@@ -62,7 +62,7 @@ bash /tmp/vps-audit.sh --quick --lang=en
 2. **Память и диск:** доступная RAM, тип виртуального устройства и файловая система, ограниченный fio 4K.
 3. **VPN:** WireGuard, AmneziaWG, TUN, UDP tunnel, nftables/iptables, conntrack/NAT, AES, ChaCha20/Poly1305, BBR, CAKE, forwarding, capabilities.
 4. **Шифрование и CPU:** однопоточный и многопоточный sysbench, OpenSSL AES-GCM и ChaCha20-Poly1305.
-5. **Публичные IPv4/IPv6:** внешний IP, IPinfo, ipwho.is, RDAP, ASN, BGP origin, PeeringDB; тест каждого IPv6-адреса отдельно.
+5. **Публичные IPv4/IPv6:** внешний IP, IPinfo, ipwho.is, rDNS/PTR, RDAP, ASN, BGP origin, PeeringDB; тест каждого IPv6-адреса отдельно.
 6. **Сеть:** ICMP-потери и RTT, короткие HTTP download/upload в обеих семьях, опциональный iperf3 TCP/UDP.
 7. **Репутация и сервисы:** DNSBL (с отказами/неизвестными результатами), ipapi.is, proxycheck.io, Google Search/Accounts, Gemini Web/API, ChatGPT Web/OpenAI API, Claude Web/API, YouTube/Music/Premium. Региональные сигналы сервисов отображаются отдельно от IP/страны CDN.
 8. **Браузер** (опционально): чистый Chromium без cookies пользователя, скриншоты и индикаторы challenge/login/unknown.
@@ -81,7 +81,7 @@ bash /tmp/vps-audit.sh --quick --lang=en
 
 ## Внешние запросы и конфиденциальность
 
-Быстрый режим обращается к `api4.ipify.org`, `api6.ipify.org`, IPinfo, ipwho.is, Google, YouTube, Gemini, ChatGPT и Claude; при наличии IPv6 может запросить IP каждого назначенного исходного адреса.
+Быстрый режим обращается к `api4.ipify.org`, `api6.ipify.org`, IPinfo, ipwho.is, Google, YouTube, Gemini, ChatGPT, Claude, Apple captive portal и Microsoft NCSI; при наличии IPv6 может запросить IP каждого назначенного исходного адреса.
 
 Полный режим дополнительно обращается к RDAP.org, RIPEstat, PeeringDB, ipapi.is, proxycheck.io, DNSBL (через настроенный DNS), Cloudflare speed endpoints, экспериментальным региональным endpoint'ам, дополнительным сайтам и API. При указании `--iperf` — к выбранному серверу. **Адрес VPS становится известен внешним службам в рамках запросов.**
 
@@ -98,7 +98,7 @@ python3 vps/compare.py server-a.json server-b.json server-c.json
 python3 vps/compare.py --json server-a.json server-b.json > comparison.json
 ```
 
-Сравниваются только измеренные числовые показатели и только там, где есть данные. Неизвестные значения — не нули. Общий процент «качества/чистоты» **не выдумывается**.
+Таблица сравнения тоже на русском и выделяет лучший результат в каждой строке; можно выбрать английский вывод через `--lang=en`. Сравниваются только измеренные числовые показатели и только там, где есть данные. Неизвестные значения — не нули. Общий процент «качества/чистоты» **не выдумывается**.
 
 ## Состояние разработки и источники идей
 
