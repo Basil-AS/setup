@@ -850,9 +850,9 @@ row 'IPv4 / IPv6 (выход)' "$ip4_status / $ip6_status"
 row 'WireGuard / AmneziaWG' "$wg_status / $awg_status (модуль ≠ рабочий туннель)"
 fw4=$(sys net.ipv4.ip_forward); fw6=$(sys net.ipv6.conf.all.forwarding)
 row 'VPN маршрутизация 4/6' "$fw4 / $fw6 (0 = отключена)"
-checks_count=$(awk -F '\t' '$1=="service_http"{n++} END{print n+0}' "$tmp")
-unknown_services=$(awk -F '\t' '$1=="service_http" && $2 ~ /unknown|network_error/{n++} END{print n+0}' "$tmp")
-row 'HTTP проверок сервисов' "$checks_count; неопределённых: $unknown_services"
+checks_count=$(awk -F '\t' '$1=="service_region"{n++} END{print n+0}' "$tmp")
+unknown_services=$(awk -F '\t' '$1=="service_region" && $2 ~ /[|]unknown[|]/{n++} END{print n+0}' "$tmp")
+row 'Региональные проверки' "$checks_count; без страны: $unknown_services"
 dnsbl_count=$(awk -F '\t' '$1 ~ /^dnsbl_/{n++} END{print n+0}' "$tmp")
 row 'Ответов DNSBL' "$dnsbl_count (нет ответа ≠ чистый IP)"
 if [ "$awg_status" = 'not detected' ]; then
@@ -903,7 +903,7 @@ def source_for(k):
  if k=='disk': return 'fio'
  return 'local system'
 def classify(k,v):
- if k=='service_http': return 'unknown'
+ if k=='service_http' or k=='service_region': return 'unknown'
  if v in ('unavailable','unknown','not detected',''): return 'unknown'
  if v.startswith('skipped'): return 'skipped'
  if v.startswith('failed_or_unknown') or v.endswith(':failed_or_unknown'): return 'unknown'
@@ -921,6 +921,22 @@ with open(sys.argv[1]) as f:
    data[k].append(v)
   else: data[k]=v
   check={'id':k,'status':classify(k,v),'value':v or None,'source':source_for(k),'checked_at_utc':checked,'reason':None}
+  if k=='service_region':
+   parts=v.split('|',4)
+   if len(parts)==5:
+    svc,family,country,reason,url=parts
+    known=(len(country)==2 and country.isalpha() and country.isupper())
+    check.update({
+      'service':svc,
+      'family':'IPv'+family,
+      'country':country if known else None,
+      'source':url,
+      'reason':None if known else reason,
+      'status':'available' if known else 'unknown',
+      'evidence':'Service-owned country marker; not GeoIP or model access',
+      'method':'GET',
+      'parser_version':'service-region-v1'
+    })
   if k=='service_http':
    parts=v.split(':',4)
    if len(parts)==5:
@@ -947,6 +963,8 @@ obj={
   'checks_total':len(checks),
   'checks_by_status':{status:sum(c['status']==status for c in checks) for status in sorted(set(c['status'] for c in checks))},
   'service_http_checks':sum(c['id']=='service_http' for c in checks),
+  'service_region_checks':sum(c['id']=='service_region' for c in checks),
+  'service_regions_identified':sum(c['id']=='service_region' and c.get('country') is not None for c in checks),
   'model_access_verified':False,
   'global_quality_score':None
  },
