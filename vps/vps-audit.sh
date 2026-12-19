@@ -128,7 +128,7 @@ curlopts=()
 curl_probe(){ command curl "${curlopts[@]}" "$@"; }
 selected(){ [ -z "$family_filter" ] || [ "$family_filter" = "$1" ]; }
 has(){ command -v "$1" >/dev/null 2>&1; }
-if [ "$lang" = ru ] && has locale && locale -a 2>/dev/null | grep -qiE '^(C\.utf8|C\.UTF-8)$'; then
+if has locale && locale -a 2>/dev/null | grep -qiE '^(C\.utf8|C\.UTF-8)$'; then
  export LC_ALL=C.UTF-8
 fi
 if { [ -t 1 ] || [ "${VPS_FORCE_COLOR:-}" = 1 ]; } && [ -z "$(printenv NO_COLOR 2>/dev/null)" ] && [ "$(printenv TERM 2>/dev/null)" != dumb ]; then
@@ -214,7 +214,8 @@ failed_or_unknown) echo 'ошибка / неизвестно';;
 *) echo "$1";; esac; }
 headr(){ local n=$1 title=$2
  if [ "$lang" = ru ]; then title=$(title_ru "$n" "$title"); fi
- printf '\n%s  ┏━━ %s ━━ %s%s\n' "$CY" "$n" "$title" "$R"
+ printf '\n%s  ━━ %s  %s%s\n' "$CY" "$n" "$title" "$R"
+ printf '%s  %s%s\n' "$DM" '─────────────────────────────────────────────────────────────' "$R"
 }
 ui_columns(){
  if [ -t 1 ] && has tput; then UI_COLS=$(tput cols 2>/dev/null || echo 88); else UI_COLS=88; fi
@@ -269,14 +270,20 @@ ipcheck(){ curl_probe "-$1" -fsSL --connect-timeout 3 --max-time 6 "https://api$
 valid(){ if [ "$1" = 4 ]; then [[ "$2" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; else [[ "$2" == *:* ]]; fi; }
 tmp=$(mktemp); trap 'rm -f -- "$tmp"' EXIT
 rec(){ printf '%s\t%s\t%s\n' "$1" "$2" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >> "$tmp"; }
+case "$mode" in
+ quick) grade='I   ■□□□'; intensity='minimal'; note_ru='Без нагрузочных бенчмарков'; note_en='No load benchmarks';;
+ standard) grade='II  ■■□□'; intensity='low'; note_ru='Расширенные сервисы, без тяжёлого диска';note_en='Wider services, no disk load';;
+ full) grade='III ■■■□'; intensity='medium'; note_ru='Ограниченные CPU/диск/сеть';note_en='Bounded CPU/disk/network';;
+ max) grade='IV  ■■■■'; intensity='high'; note_ru='Повышенная нагрузка и охват';note_en='Higher load and widest catalog';;
+esac
+printf '\n%s  VPS AUDIT   v0.4.0%s\n' "$CY" "$R"
+printf '  %s%s%s  ·  %s  ·  %s  ·  IPv%s\n' "$B" "$grade" "$R" "$mode" "$(date -u '+%F %T UTC')" "${family_filter:-4+6}"
 if [ "$lang" = ru ]; then
- printf '\n%s╔══════════════════════════════════════════════════════════════════════╗%s\n' "$CY" "$R"
- printf '%s║%s   VPS AUDIT 0.3.0       ДИАГНОСТИКА И ОЦЕНКА VPS              %s║%s\n' "$CY" "$B" "$CY" "$R"
- printf '%s╚══════════════════════════════════════════════════════════════════════╝%s\n' "$CY" "$R"
- printf '  Дата: %s   Режим: %s\n' "$(date -u '+%F %T UTC')" "$mode"
+ printf '  %s%s · %s · сервисы: %s%s\n' "$DM" "$intensity" "$note_ru" "$services_level" "$R"
 else
- echo "VPS AUDIT 0.3.0 | $(date -u '+%F %T UTC') | $mode"
+ printf '  %s%s · %s · services: %s%s\n' "$DM" "$intensity" "$note_en" "$services_level" "$R"
 fi
+
 headr 01 'HARDWARE / HYPERVISOR'
 os=$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | tr -d '"' | head -1)
 cpu=$(sed -n 's/^model name[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -1)
@@ -325,7 +332,7 @@ if has ip && has ethtool; then
  fi
 fi
 row 'Тип накопителя' 'QEMU/VirtIO и ROTA не подтверждают физический HDD/SSD'
-if [ "$mode" = full ]; then
+if profile_heavy; then
  if has fio && has jq; then
   available_kib=$(df -Pk /var/tmp 2>/dev/null | awk 'END {print $4}')
   if [[ "$available_kib" =~ ^[0-9]+$ ]] && [ "$available_kib" -gt 300000 ]; then
@@ -441,7 +448,7 @@ for family in "${families[@]}"; do
    [[ "$asn" =~ ^[0-9]+$ ]] || asn=unknown
    row "IPv$family ipwho.is country" "$cc"; row "IPv$family ASN" "$asn"
    rec "asn_$family" "$asn"; rec "country_ipwho_$family" "$cc"
-   if [ "$mode" = full ]; then
+   if profile_heavy; then
     rdap=$(curl_probe "-$family" -fsSL --connect-timeout 3 --max-time 8 "https://rdap.org/ip/$addr" 2>/dev/null || true)
     registry=$(printf %s "$rdap" | jq -r '.country // empty' 2>/dev/null)
     network=$(printf %s "$rdap" | jq -r '.name // empty' 2>/dev/null)
@@ -954,7 +961,7 @@ with open(sys.argv[1]) as f:
   checks.append(check)
 obj={
  'schema_version':2,
- 'tool':{'name':'VPS Audit','version':'0.3.0'},
+ 'tool':{'name':'VPS Audit','version':'0.4.0'},
  'generated_at_utc':datetime.now(timezone.utc).isoformat(),
  'profile':sys.argv[3],
  'results':data,
