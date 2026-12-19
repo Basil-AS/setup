@@ -22,6 +22,7 @@ grep -q 'unavailable or probe failed' "$tmp/output.txt"
 PATH="$tmp:$PATH" bash vps/vps-audit.sh --quick --ipv4 > "$tmp/russian.txt"
 grep -q 'Система, железо и виртуализация' "$tmp/russian.txt"
 grep -q 'Сводка и рекомендации' "$tmp/russian.txt"
+grep -q 'Расхождения, пропуски и браузер' "$tmp/russian.txt"
 grep -q 'ChatGPT Web IPv4' "$tmp/russian.txt"
 TRACE_PING="$tmp/ping-calls" PATH="$tmp:$PATH" bash vps/vps-audit.sh --quick --ipv4 --lang=en > /dev/null
 grep -q -- '-4 ' "$tmp/ping-calls"
