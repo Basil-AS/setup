@@ -293,7 +293,7 @@ class TestMTS(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()) as capture:
             with patch.object(mts.shutil,"which",return_value="/mock/iperf3"), patch.object(mts,"resolve",return_value=("OK",["127.0.0.1"])), patch.object(mts,"ping",return_value=(2,0)), patch.object(mts,"output_of") as proc:
                 proc.side_effect=lambda cmd,timeout: types.SimpleNamespace(stdout="iperf 3.test" if "--version" in cmd else data({"sum_sent":summary(100e6,10),"sum_received":summary(90e6),"sum_sent_bidir_reverse":summary(90e6,12),"sum_received_bidir_reverse":summary(80e6)}),stderr="",returncode=0)
-                self.assertEqual(mts.main(["-4","--out",d]),0)
+                self.assertEqual(mts.main(["-4","--out",d,"--lang","ru"]),0)
             folder=next(Path(d).iterdir())
             with (folder/"summary.csv").open(encoding="utf-8") as file:
                 results=list(csv.DictReader(file))
