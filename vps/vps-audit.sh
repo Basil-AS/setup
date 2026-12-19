@@ -58,7 +58,7 @@ title_ru(){ case "$1" in
 05) echo 'IPv4, IPv6 и геолокация';;
 06) echo 'Сеть и скорость';;
 07) echo 'Репутация и доступность сервисов';;
-08) echo 'Браузер и скриншоты';;
+08) echo 'Расхождения, пропуски и браузер';;
 09) echo 'Сводка и рекомендации';;
 *) echo "$2";; esac; }
 label_ru(){ case "$1" in
@@ -572,8 +572,8 @@ for fam in 4 6; do
   rec "cf_trace_$fam" "$edge_loc:$edge_colo"
  done
 else row 'Service checks' 'skipped (--full)'; fi
+headr 08 'ATTENTION / BROWSER'
 if [ "$browser" = 1 ]; then
- headr 08 'BROWSER / SCREENSHOTS'
  if ! has python3 || ! python3 -c 'import playwright.sync_api' >/dev/null 2>&1; then
   row Browser 'skipped: Playwright Python module not available'
   rec browser_status skipped_missing_playwright
@@ -650,7 +650,20 @@ PYBROWSER
    fi
   fi
  fi
+else
+ row Browser 'пропущено (доступен --browser; Chromium нужен отдельно)'
+ rec browser_status skipped_not_requested
 fi
+# Highlight conflicting GeoIP sources without fabricating a consensus.
+for fam in 4 6; do
+ selected "$fam" || continue
+ a=$(awk -F '\t' -v f="$fam" '$1=="country_" f {v=$2} END{print v}' "$tmp")
+ b=$(awk -F '\t' -v f="$fam" '$1=="country_ipwho_" f {v=$2} END{print v}' "$tmp")
+ if [[ "$a" =~ ^[A-Z]{2}$ ]] && [[ "$b" =~ ^[A-Z]{2}$ ]] && [ "$a" != "$b" ]; then
+  row "IPv$fam расхождение GeoIP" "IPinfo=$a / ipwho.is=$b (не ошибка сети)"
+  rec "geo_discrepancy_$fam" "$a:$b"
+ fi
+done
 headr 09 'FINAL SUMMARY'
 row 'WireGuard module' "$(mod wireguard)"
 row 'AmneziaWG module' "$(mod amneziawg)"
