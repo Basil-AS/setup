@@ -476,6 +476,27 @@ if has curl; then
    rec service_http "$name:$fam:$status:$verdict:$finalurl"
   done
  done
+if [ "$mode" = full ]; then
+ row 'ЭКСПЕРИМЕНТАЛЬНЫЕ РЕГИОНАЛЬНЫЕ ПАРСЕРЫ' 'данные сервисов (не CDN; ошибки = unknown)'
+ for fam in 4 6; do
+  selected "$fam" || continue
+  google_html=$(curl_probe "-$fam" -fsSL --connect-timeout 3 --max-time 8 --max-filesize 1200000 'https://accounts.google.com/v3/signin/identifier?flowName=GlifSetupAndroid' 2>/dev/null || true)
+  google_region=$(printf '%s' "$google_html" | grep -oE 'name="region"[[:space:]]+value="[A-Z]{2}"' | head -1 | sed -E 's/.*value="([A-Z]{2})"/\1/' || true)
+  [[ "$google_region" =~ ^[A-Z]{2}$ ]] || google_region=unknown
+  row "Google Accounts IPv$fam region" "$google_region (сигнал страницы входа)"
+  rec "region_google_accounts_$fam" "$google_region"
+  chatgpt_init=$(curl_probe "-$fam" -fsSL --connect-timeout 3 --max-time 8 --max-filesize 1200000 'https://ab.chatgpt.com/v1/initialize' 2>/dev/null || true)
+  chatgpt_country=$(printf '%s' "$chatgpt_init" | grep -oE '"derived_fields"[[:space:]]*:[[:space:]]*[{][^}]*"country"[[:space:]]*:[[:space:]]*"[A-Z]{2}"' | head -1 | grep -oE '"country"[[:space:]]*:[[:space:]]*"[A-Z]{2}"' | sed -E 's/.*"([A-Z]{2})"/\1/' || true)
+  [[ "$chatgpt_country" =~ ^[A-Z]{2}$ ]] || chatgpt_country=unknown
+  row "ChatGPT IPv$fam region" "$chatgpt_country (внутренний API, может измениться)"
+  rec "region_chatgpt_$fam" "$chatgpt_country"
+  claude_bootstrap=$(curl_probe "-$fam" -fsSL --connect-timeout 3 --max-time 8 --max-filesize 1200000 'https://claude.ai/api/bootstrap' 2>/dev/null || true)
+  claude_country=$(printf '%s' "$claude_bootstrap" | jq -r '.country // .region.country // empty' 2>/dev/null || true)
+  [[ "$claude_country" =~ ^[A-Z]{2}$ ]] || claude_country=unknown
+  row "Claude IPv$fam region" "$claude_country (bootstrap, без учётных данных)"
+  rec "region_claude_$fam" "$claude_country"
+ done
+fi
 for fam in 4 6; do
   selected "$fam" || continue
   youtube=$(curl_probe "-$fam" -fsSL --compressed --max-time 9 --max-filesize 1500000 'https://www.youtube.com/' 2>/dev/null || true)
@@ -627,6 +648,9 @@ def source_for(k):
  if k.startswith('ipapi.'): return 'https://api.ipapi.is/'
  if k.startswith('bgp_'): return 'https://stat.ripe.net/data/network-info/data.json'
  if k.startswith('peeringdb_'): return 'https://www.peeringdb.com/api/net'
+ if k.startswith('region_google_accounts_'): return 'https://accounts.google.com/v3/signin/identifier'
+ if k.startswith('region_chatgpt_'): return 'https://ab.chatgpt.com/v1/initialize'
+ if k.startswith('region_claude_'): return 'https://claude.ai/api/bootstrap'
  if k.startswith('upload_') or k.startswith('download_'): return 'https://speed.cloudflare.com/'
  if k.startswith('iperf_'): return 'user-specified iperf3 server'
  if k.startswith('proxycheck_'): return 'https://proxycheck.io/api/'
@@ -667,6 +691,8 @@ with open(sys.argv[1]) as f:
     name,family,code,verdict,url=parts
     check.update({'service':name,'family':'IPv'+family,'http_status':int(code) if code.isdigit() else None,'url':url,'method':'GET','evidence':'HTTP status only','parser_version':'http-v1','result':verdict,'country':None,'observed_ip':None})
     check['reason']='HTTP response does not prove service/model access or country'
+  if k.startswith('region_'):
+   check.update({'country':v if v!='unknown' else None,'evidence':'Unstable internal or page region marker, not verified account or model availability','parser_version':'region-v1','result':'unknown' if v=='unknown' else 'marker_observed'})
   if k.startswith('youtube_gl_'):
    check.update({'country':v if v!='unknown' else None,'evidence':'YouTube internal page marker, not verified account region','parser_version':'youtube-gl-v1'})
   if k.startswith('cf_trace_'):
