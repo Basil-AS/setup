@@ -648,26 +648,26 @@ if [ -n "$iperf_target" ]; then
   fi
  fi
 fi
-if has curl; then
- row 'ПРОВЕРКА ИНТЕРНЕТ-СВЯЗНОСТИ' 'стандартные HTTP endpoint ОС'
- probe_sites=(
- 'Google connectivity|https://www.google.com/generate_204|204'
- 'Apple captive portal|https://captive.apple.com/hotspot-detect.html|200'
- 'Microsoft NCSI|http://www.msftconnecttest.com/connecttest.txt|200'
- )
- for item in "${probe_sites[@]}"; do
-  name=$(printf %s "$item" | cut -d'|' -f1)
-  url=$(printf %s "$item" | cut -d'|' -f2)
-  expected=$(printf %s "$item" | cut -d'|' -f3)
-  for fam in 4 6; do
-   selected "$fam" || continue
-   result=$(curl_probe "-$fam" -sS -L --connect-timeout 2 --max-time 5 -o /dev/null -w '%{http_code}' "$url" 2>/dev/null || true)
-   verdict=unknown
-   [ "$result" = "$expected" ] && verdict=http_expected
-   row "$name IPv$fam" "HTTP $result; $verdict (без проверки содержания)"
-   rec "connectivity_$fam" "$name:$result:$verdict"
+if has curl && profile_at_least_standard && [ "$services_level" != none ]; then
+  probe_sites=(
+    'Google|https://www.google.com/generate_204|204'
+    'Apple|https://captive.apple.com/hotspot-detect.html|200'
+    'Microsoft|http://www.msftconnecttest.com/connecttest.txt|200'
+  )
+  healthy=0; checked=0
+  for probe in "${probe_sites[@]}"; do
+   IFS='|' read -r name url expected <<< "$probe"
+   for fam in "${families[@]}"; do
+    response=$(curl_probe "-$fam" -sS -L --connect-timeout 2 --max-time 5 -o /dev/null -w '%{http_code}' "$url" 2>/dev/null || true)
+    checked=$((checked+1))
+    outcome=unknown
+    if [ "$response" = "$expected" ]; then
+     outcome=http_expected; healthy=$((healthy+1))
+    fi
+    rec "connectivity_$fam" "$name:$response:$outcome"
+   done
   done
- done
+  row 'Сетевые контрольные точки' "$healthy/$checked HTTP-ответов совпали с ожидаемыми (не доказательство доступа)"
 fi
 headr 07 'IP REPUTATION / SERVICES'
 if [ -n "$proxy" ]; then row Proxy "SOCKS5: target IP family may be selected by proxy"; rec proxy_family "unverified"; fi
