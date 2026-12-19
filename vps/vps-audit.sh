@@ -15,8 +15,15 @@ while [ "$#" -gt 0 ]; do
  --proxy=*) proxy=$(printf %s "$x" | cut -d= -f2-);;
  --proxy) [ "$#" -gt 0 ] || exit 2; proxy=$1; shift;;
  --browser) browser=1;; --browser-dir=*) browser_dir=$(printf %s "$x" | cut -d= -f2-); browser=1;;
- --no-color) NO_COLOR=1;;
- --help|-h) echo "Usage: bash vps-audit.sh [--quick|--full] [--json[=FILE]] [--ipv4|--ipv6] [--interface IFACE_OR_IP] [--proxy socks5h://HOST:PORT] [--browser] [--browser-dir=PATH]"; exit 0;;
+ --no-color) export NO_COLOR=1;;
+ --help|-h)
+ echo 'Usage: bash vps-audit.sh [--quick|--full] [--json[=FILE]] [--ipv4|--ipv6] [--lang=ru|en] [--interface IFACE_OR_IP] [--proxy socks5h://HOST:PORT] [--browser]'
+ echo 'По умолчанию: русский интерфейс, без установки пакетов и изменения сети.'
+ echo '--quick: быстрая диагностика; --full: ограниченные нагрузочные тесты.'
+ echo '--json: только машиночитаемый JSON в stdout; --json=FILE: отчёт в файл.'
+ echo '--ipv4 / --ipv6: проверять одно семейство; --lang=en: English.'
+ echo 'Пример: curl -fsSL <REVIEWED_SCRIPT_URL> | bash -s -- --full'
+ exit 0;;
  *) echo "Unknown argument: $x" >&2; exit 2;;
  esac
 done
