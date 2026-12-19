@@ -25,3 +25,5 @@ jobs:
         run: python3 -m unittest discover -s tests -p 'test_iperf_mts.py' -v
       - name: VPS audit offline suite
         run: bash vps/tests/test-vps-audit.sh
+      - name: VPS interactive TTY wizard
+        run: python3 vps/tests/test-tty.py
