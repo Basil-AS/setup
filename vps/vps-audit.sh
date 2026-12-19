@@ -747,12 +747,30 @@ if [ "$services_level" != none ] && has curl; then
  printf '  %s%s%s\n' "$DM" '───────────────────────┼───────────┼───────────' "$R"
  for svc in $catalog; do
   r4='—';r6='—'
+  region_dir=$(mktemp -d) || region_dir=
+  if [ -n "$region_dir" ]; then
+   # Only two parallel requests, one per IP family. No unbounded background jobs.
+   for fam in "${families[@]}"; do
+    (
+     region_probe "$svc" "$fam"
+     printf '%s|%s|%s\n' "${REGION:-unknown}" "$REGION_REASON" "$REGION_SOURCE" > "$region_dir/$fam"
+    ) &
+   done
+   wait
+  fi
   for fam in "${families[@]}"; do
-   region_probe "$svc" "$fam"
-   country=${REGION:-unknown}
+   if [ -n "$region_dir" ] && [ -r "$region_dir/$fam" ]; then
+    IFS='|' read -r country reason source < "$region_dir/$fam"
+   else
+    region_probe "$svc" "$fam"
+    country=${REGION:-unknown}
+    reason=$REGION_REASON; source=$REGION_SOURCE
+   fi
+   [ -n "$country" ] || country=unknown
    if [ "$fam" = 4 ]; then r4=$country; else r6=$country; fi
-   rec service_region "$svc|$fam|$country|$REGION_REASON|$REGION_SOURCE"
+   rec service_region "$svc|$fam|$country|$reason|$source"
   done
+  [ -z "$region_dir" ] || rm -rf -- "$region_dir"
   [ "$r4" = unknown ] && r4='—'
   [ "$r6" = unknown ] && r6='—'
   if ((UI_COLS<60)); then
