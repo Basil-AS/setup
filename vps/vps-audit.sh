@@ -82,6 +82,8 @@ label_ru(){ case "$1" in
 'Network namespace') echo 'Пространства имён';;
 'Available TCP CC') echo 'Алгоритмы TCP';;
 'Default qdisc') echo 'Очередь трафика';;
+'Tool '*) echo "Утилита ${1#Tool }";;
+'Capability '*) echo "Право ${1#Capability }";;
 'IP risk verdict') echo 'Репутация IP';;
 'Service checks') echo 'Проверка сервисов';;
 'WireGuard module') echo 'WireGuard';;
@@ -136,7 +138,14 @@ row(){ local label=$1 val=$2 original=$2 color=$R
  *unknown*|*unavailable*|*'not detected'*|*not_detected*|*skipped*|*403*|*401*|*429*) color=$YL;;
  *100%*|*error*|*failed*) color=$RD;;
  esac
- printf '  %s%-35s%s %s%s%s\n' "$DM" "$label" "$R" "$color" "$val" "$R"
+ width=90
+ if [ -t 1 ] && has tput; then width=$(tput cols 2>/dev/null || echo 90); fi
+ [[ "$width" =~ ^[0-9]+$ ]] || width=90
+ if [ "$width" -lt 74 ]; then
+  printf '  %s%s%s\n    %s%s%s\n' "$DM" "$label" "$R" "$color" "$val" "$R"
+ else
+  printf '  %s%-35s%s %s%s%s\n' "$DM" "$label" "$R" "$color" "$val" "$R"
+ fi
 }
 sys(){ sysctl -n "$1" 2>/dev/null || echo unknown; }
 mod(){ if [ -d "/sys/module/$1" ]; then echo loaded; elif has modinfo && modinfo "$1" >/dev/null 2>&1; then echo available; else echo 'not detected'; fi; }
