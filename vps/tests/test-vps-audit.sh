@@ -122,10 +122,11 @@ if [ "$(grep -c 'Sysbench 1 thread(s)' "$tmp/full.txt")" != 1 ]; then
 fi
 cat > "$tmp/curl" <<'STUB'
 #!/usr/bin/env bash
-case "$*" in
- *'https://chatgpt.com/'*'http_code'*) printf '403 https://chatgpt.com/';;
- *) exit 7;;
-esac
+if [[ "$*" == *"https://chatgpt.com/"* && "$*" == *"http_code"* ]]; then
+ printf '403 https://chatgpt.com/'
+else
+ exit 7
+fi
 STUB
 chmod +x "$tmp/curl"
 PATH="$tmp:$PATH" bash vps/vps-audit.sh --quick --ipv4 --json > "$tmp/http403.json" 2> "$tmp/http403.log"
