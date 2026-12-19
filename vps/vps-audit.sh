@@ -54,7 +54,8 @@ title_ru(){ case "$1" in
 05) echo 'IPv4, IPv6 и геолокация';;
 06) echo 'Сеть и скорость';;
 07) echo 'Репутация и доступность сервисов';;
-08) echo 'Итоговый отчёт и рекомендации';;
+08) echo 'Браузер и скриншоты';;
+09) echo 'Сводка и рекомендации';;
 *) echo "$2";; esac; }
 label_ru(){ case "$1" in
 'OS') echo 'Операционная система';;
@@ -472,11 +473,43 @@ PYBROWSER
   fi
  fi
 fi
-headr 08 'FINAL SUMMARY'
+headr 09 'FINAL SUMMARY'
 row 'WireGuard module' "$(mod wireguard)"
 row 'AmneziaWG module' "$(mod amneziawg)"
 row 'Quality score' 'not issued without comparable benchmarks'
 row 'Privacy' 'review outbound IP and route before sharing'
+if [ "$lang" = ru ]; then
+ printf '\n%s  ┌──────────────────────────────────────────────────────────────┐%s\n' "$CY" "$R"
+ printf '%s  │  СВОДКА ПО ВАЖНЫМ ПАРАМЕТРАМ                                │%s\n' "$CY" "$R"
+ printf '%s  └──────────────────────────────────────────────────────────────┘%s\n' "$CY" "$R"
+else
+ echo
+ echo '  SUMMARY / OBSERVATIONS'
+fi
+wg_status=$(mod wireguard)
+awg_status=$(mod amneziawg)
+ip4_status=$(awk -F '\t' '$1=="ipv4"{v=$2} END{print v}' "$tmp")
+ip6_status=$(awk -F '\t' '$1=="ipv6"{v=$2} END{print v}' "$tmp")
+[ -n "$ip4_status" ] || ip4_status='не проверялся'
+[ -n "$ip6_status" ] || ip6_status='не проверялся'
+row 'IPv4 / IPv6 (выход)' "$ip4_status / $ip6_status"
+row 'WireGuard / AmneziaWG' "$wg_status / $awg_status (модуль ≠ рабочий туннель)"
+fw4=$(sys net.ipv4.ip_forward); fw6=$(sys net.ipv6.conf.all.forwarding)
+row 'VPN маршрутизация 4/6' "$fw4 / $fw6 (0 = отключена)"
+checks_count=$(awk -F '\t' '$1=="service_http"{n++} END{print n+0}' "$tmp")
+unknown_services=$(awk -F '\t' '$1=="service_http" && $2 ~ /unknown|network_error/{n++} END{print n+0}' "$tmp")
+row 'HTTP проверок сервисов' "$checks_count; неопределённых: $unknown_services"
+dnsbl_count=$(awk -F '\t' '$1 ~ /^dnsbl_/{n++} END{print n+0}' "$tmp")
+row 'Ответов DNSBL' "$dnsbl_count (нет ответа ≠ чистый IP)"
+if [ "$awg_status" = 'not detected' ]; then
+ row 'Внимание: AmneziaWG' 'модуль не найден; это не доказывает несовместимость ядра'
+fi
+if [ "$fw6" = 0 ] && [ -n "$ip6_status" ] && [ "$ip6_status" != unavailable ]; then
+ row 'Внимание: IPv6 VPN' 'внешний IPv6 есть, но IPv6 forwarding отключён'
+fi
+row 'Ограничение оценки' 'HTTP 200/403 не доказывает доступность аккаунта или AI-модели'
+row 'Нагрузочные тесты' 'результаты зависят от хостера, квот и соседей VPS'
+
 if [ -n "$json" ]; then
  if [ "$json" != "-" ] && { [ -e "$json" ] || [ -L "$json" ]; }; then echo "Refusing to overwrite: $json" >&2; exit 1; fi
  if ! has python3; then echo 'JSON export requires python3' >&2; exit 3; fi
@@ -540,6 +573,13 @@ obj={
  'profile':sys.argv[3],
  'results':data,
  'checks':checks,
+ 'summary':{
+  'checks_total':len(checks),
+  'checks_by_status':{status:sum(c['status']==status for c in checks) for status in sorted(set(c['status'] for c in checks))},
+  'service_http_checks':sum(c['id']=='service_http' for c in checks),
+  'model_access_verified':False,
+  'global_quality_score':None
+ },
  'notes':['Unknown and unverified are not zero','HTTP status does not establish model access','CDN country is not user region','Kernel module visibility does not prove a working VPN tunnel']
 }
 if sys.argv[2]=='-':
