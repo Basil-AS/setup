@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+trap 'printf "FAIL: test exited at line %s (status %s)\n" "$LINENO" "$?" >&2' ERR
 cd "$(dirname "$0")/../.."
 bash -n vps/vps-audit.sh
 bash vps/vps-audit.sh --help | grep -q 'VPS Audit'
