@@ -279,7 +279,9 @@ for family in "${families[@]}"; do
    row "IPv$family reverse DNS (PTR)" "$ptr"
    rec "rdns_$family" "$ptr"
   fi
-  geo=$(curl_probe "-$family" -fsSL --connect-timeout 3 --max-time 6 https://ipinfo.io/country 2>/dev/null | tr -d '\r\n' || true)
+  geo_url=https://ipinfo.io/country
+  [ "$family" = 6 ] && geo_url=https://v6.ipinfo.io/country
+  geo=$(curl_probe "-$family" -fsSL --connect-timeout 3 --max-time 6 "$geo_url" 2>/dev/null | tr -d '\r\n' || true)
   [[ "$geo" =~ ^[A-Z]{2}$ ]] || geo='unknown (нет ответа или отказ источника)'
   row "IPv$family IPinfo country" "$geo"; rec "country_$family" "$geo"
   if has jq; then
@@ -711,6 +713,7 @@ data={}
 checks=[]
 def source_for(k):
  if k.startswith('country_ipwho_'): return 'https://ipwho.is/'
+ if k=='country_6': return 'https://v6.ipinfo.io/country'
  if k.startswith('country_'): return 'https://ipinfo.io/country'
  if k.startswith('rdap_'): return 'https://rdap.org/ip/'
  if k.startswith('ipapi.'): return 'https://api.ipapi.is/'
