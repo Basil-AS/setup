@@ -337,6 +337,27 @@ if [ "$mode" = full ] && has curl; then
    row "IPv$fam download" "$mbps Mbps / 25 MB"; rec "download_$fam" "$mbps"
   else row "IPv$fam download" unavailable; fi
  done
+if has mktemp && has curl; then
+  payload=$(mktemp /var/tmp/vps-audit-upload.XXXXXXXX) || payload=
+  if [ -n "$payload" ]; then
+   if dd if=/dev/urandom of="$payload" bs=1M count=10 status=none 2>/dev/null; then
+    for fam in 4 6; do
+     selected "$fam" || continue
+     answer=$(curl_probe "-$fam" -sS --connect-timeout 4 --max-time 20 -o /dev/null \
+        -H 'Content-Type: application/octet-stream' --data-binary @"$payload" \
+        -w '%{http_code} %{speed_upload} %{size_upload}' \
+        'https://speed.cloudflare.com/__up' 2>/dev/null || true)
+     read -r status speed bytes <<< "$answer"
+     if [[ "$status" =~ ^2[0-9][0-9]$ ]] && [[ "$speed" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+      mbps=$(awk -v v="$speed" 'BEGIN{printf "%.1f",v*8/1000000}')
+      row "IPv$fam upload" "$mbps Mbps / 10 MiB (HTTP burst)"
+      rec "upload_$fam" "$mbps"
+     else row "IPv$fam upload" 'недоступно / ошибка upload'; fi
+    done
+   else row 'Upload speed' 'пропущен: нет прав на временный файл'; fi
+   rm -f -- "$payload"
+  fi
+ fi
 else row Bandwidth 'skipped (--full)'; fi
 headr 07 'IP REPUTATION / SERVICES'
 if [ -n "$proxy" ]; then row Proxy "SOCKS5: target IP family may be selected by proxy"; rec proxy_family "unverified"; fi
@@ -548,6 +569,7 @@ def source_for(k):
  if k.startswith('country_'): return 'https://ipinfo.io/country'
  if k.startswith('rdap_'): return 'https://rdap.org/ip/'
  if k.startswith('ipapi.'): return 'https://api.ipapi.is/'
+ if k.startswith('upload_') or k.startswith('download_'): return 'https://speed.cloudflare.com/'
  if k.startswith('proxycheck_'): return 'https://proxycheck.io/api/'
  if k.startswith('youtube_gl_'): return 'https://www.youtube.com/ INNERTUBE_CONTEXT_GL'
  if k.startswith('cf_trace_'): return 'https://claude.ai/cdn-cgi/trace'
