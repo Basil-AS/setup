@@ -20,7 +20,7 @@ grep -q 'FINAL SUMMARY' "$tmp/output.txt"
 grep -q 'unavailable or probe failed' "$tmp/output.txt"
 PATH="$tmp:$PATH" bash vps/vps-audit.sh --quick --ipv4 > "$tmp/russian.txt"
 grep -q 'Система, железо и виртуализация' "$tmp/russian.txt"
-grep -q 'Итоговый отчёт и рекомендации' "$tmp/russian.txt"
+grep -q 'Сводка и рекомендации' "$tmp/russian.txt"
 grep -q 'ChatGPT Web IPv4' "$tmp/russian.txt"
 if grep -q 'ChatGPT Web IPv6' "$tmp/russian.txt"; then echo 'FAIL: IPv6 included in IPv4 mode'; exit 1; fi
 python3 -m json.tool "$tmp/results.json" >/dev/null
