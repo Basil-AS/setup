@@ -702,6 +702,8 @@ if [ "$fw6" = 0 ] && [ -n "$ip6_status" ] && [ "$ip6_status" != unavailable ]; t
 fi
 row 'Ограничение оценки' 'HTTP 200/403 не доказывает доступность аккаунта или AI-модели'
 row 'Нагрузочные тесты' 'результаты зависят от хостера, квот и соседей VPS'
+row 'Время выполнения' "$SECONDS с"
+rec elapsed_seconds "$SECONDS"
 
 if [ -n "$json" ]; then
  if [ "$json" != "-" ] && { [ -e "$json" ] || [ -L "$json" ]; }; then echo "Файл уже существует, перезапись запрещена: $json" >&2; exit 1; fi
