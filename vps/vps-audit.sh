@@ -2,13 +2,14 @@
 # VPS Audit: bounded, read-only-first Linux VPS inspection.
 set -u
 export LC_ALL=C
-mode=quick; json=; family=; bind=; proxy=; browser=0; browser_dir=
+mode=quick; json=; family_filter=; bind=; proxy=; browser=0; browser_dir=; lang=ru
 while [ "$#" -gt 0 ]; do
  x=$1; shift
  case "$x" in
  --quick) mode=quick;; --full) mode=full;;
  --json) json=-;; --json=*) json=$(printf %s "$x" | cut -d= -f2-);;
- --ipv4) family=4;; --ipv6) family=6;;
+ --ipv4) family_filter=4;; --ipv6) family_filter=6;;
+ --lang=ru|--ru) lang=ru;; --lang=en|--en) lang=en;;
  --interface=*) bind=$(printf %s "$x" | cut -d= -f2-);;
  --interface) [ "$#" -gt 0 ] || exit 2; bind=$1; shift;;
  --proxy=*) proxy=$(printf %s "$x" | cut -d= -f2-);;
@@ -27,12 +28,12 @@ if [ "$json" = "-" ] && ! command -v python3 >/dev/null 2>&1; then
  echo "--json needs python3" >&2; exit 3
 fi
 if [ "$json" = "-" ]; then exec 3>&1; exec 1>&2; fi
-families=(4 6); [ -n "$family" ] && families=("$family")
+families=(4 6); [ -n "$family_filter" ] && families=("$family_filter")
 curlopts=()
 [ -n "$bind" ] && curlopts+=(--interface "$bind")
 [ -n "$proxy" ] && curlopts+=(--proxy "$proxy")
 curl_probe(){ command curl "${curlopts[@]}" "$@"; }
-selected(){ [ -z "$family" ] || [ "$family" = "$1" ]; }
+selected(){ [ -z "$family_filter" ] || [ "$family_filter" = "$1" ]; }
 has(){ command -v "$1" >/dev/null 2>&1; }
 headr(){ printf '\n[%s] %s\n' "$1" "$2"; }
 row(){ printf '  %-25s %s\n' "$1" "$2"; }
@@ -42,7 +43,7 @@ ipcheck(){ curl_probe "-$1" -fsSL --connect-timeout 3 --max-time 6 "https://api$
 valid(){ if [ "$1" = 4 ]; then [[ "$2" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; else [[ "$2" == *:* ]]; fi; }
 tmp=$(mktemp); trap 'rm -f -- "$tmp"' EXIT
 rec(){ printf '%s\t%s\t%s\n' "$1" "$2" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >> "$tmp"; }
-echo "VPS AUDIT 0.2.0 | $(date -u '+%F %T UTC') | $mode"
+echo "VPS AUDIT 0.3.0 | $(date -u '+%F %T UTC') | $mode"
 headr 01 'HARDWARE / HYPERVISOR'
 os=$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | tr -d '"' | head -1)
 cpu=$(sed -n 's/^model name[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -1)
@@ -59,7 +60,11 @@ row 'CPU crypto instructions' "$features"
 row 'Uptime' "$(uptime -p 2>/dev/null || echo unknown)"
 row 'Architecture' "$(uname -m)"
 row 'Swap total' "$(awk '/SwapTotal:/ {printf "%.1f GiB", $2/1048576}' /proc/meminfo)"
-row 'CPU steal (cumulative)' "$(awk '/^cpu /{printf "%s ticks", $9}' /proc/stat)"
+steal_pct=$(LC_ALL=C vmstat 1 2 2>/dev/null | awk 'NR==5 {print $(NF-1)}' || true)
+if [[ "$steal_pct" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+ row 'CPU steal (sample)' "$steal_pct%"
+ rec cpu_steal_pct "$steal_pct"
+else row 'CPU steal (sample)' 'unknown'; fi
 if [ -r /sys/fs/cgroup/cpu.max ]; then row 'cgroup CPU max' "$(cat /sys/fs/cgroup/cpu.max)"; fi
 if [ -r /sys/fs/cgroup/memory.max ]; then row 'cgroup memory max' "$(cat /sys/fs/cgroup/memory.max)"; fi
 if [ -r /proc/self/status ]; then row 'Effective capabilities' "$(awk '/^CapEff:/ {print $2}' /proc/self/status) (hex mask)"; fi
@@ -110,7 +115,8 @@ for algo in aes-128-gcm aes-256-gcm chacha20-poly1305; do
  else row "$algo" 'skipped (--full)'; fi
 done
 if [ "$mode" = full ] && has sysbench; then
- for n in 1 "$vcpu"; do
+ cpu_threads=(1); [ "$vcpu" != 1 ] && cpu_threads+=("$vcpu")
+ for n in "${cpu_threads[@]}"; do
   eps=$(sysbench cpu --threads="$n" --time=4 --cpu-max-prime=20000 run 2>/dev/null | awk -F: '/events per second/ {gsub(/^ +/,"",$2);print $2}')
   row "Sysbench $n thread(s)" "$eps events/s"; rec "sysbench_$n" "$eps"
  done
@@ -121,6 +127,7 @@ for family in "${families[@]}"; do
  if valid "$family" "$addr"; then
   row "IPv$family outbound" "$addr"; rec "ipv$family" "$addr"
   geo=$(curl_probe "-$family" -fsSL --connect-timeout 3 --max-time 6 https://ipinfo.io/country 2>/dev/null | tr -d '\r\n' || true)
+  [[ "$geo" =~ ^[A-Z]{2}$ ]] || geo='unknown (нет ответа или отказ источника)'
   row "IPv$family IPinfo country" "$geo"; rec "country_$family" "$geo"
   if has jq; then
    info=$(curl_probe "-$family" -fsSL --max-time 7 "https://ipwho.is/$addr" 2>/dev/null || true)
@@ -315,7 +322,7 @@ PYBROWSER
   fi
  fi
 fi
-headr 09 'FINAL SUMMARY'
+headr 08 'FINAL SUMMARY'
 row 'WireGuard module' "$(mod wireguard)"
 row 'AmneziaWG module' "$(mod amneziawg)"
 row 'Quality score' 'not issued without comparable benchmarks'
@@ -378,7 +385,7 @@ with open(sys.argv[1]) as f:
   checks.append(check)
 obj={
  'schema_version':2,
- 'tool':{'name':'VPS Audit','version':'0.2.0'},
+ 'tool':{'name':'VPS Audit','version':'0.3.0'},
  'generated_at_utc':datetime.now(timezone.utc).isoformat(),
  'profile':sys.argv[3],
  'results':data,
