@@ -175,7 +175,7 @@ fi
 row 'Uptime' "$(uptime -p 2>/dev/null || echo unknown)"
 row 'Architecture' "$(uname -m)"
 row 'Swap total' "$(awk '/SwapTotal:/ {printf "%.1f GiB", $2/1048576}' /proc/meminfo)"
-steal_pct=$(LC_ALL=C vmstat 1 2 2>/dev/null | awk 'NR==5 {print $(NF-1)}' || true)
+steal_pct=$(LC_ALL=C vmstat 1 2 2>/dev/null | awk 'NR==2 {for(i=1;i<=NF;i++) if($i=="st") col=i} NR>2 && col {v=$col} END {print v}' || true)
 if [[ "$steal_pct" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
  row 'CPU steal (sample)' "$steal_pct%"
  rec cpu_steal_pct "$steal_pct"
