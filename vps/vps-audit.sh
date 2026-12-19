@@ -160,6 +160,16 @@ flags=" $(sed -n 's/^flags[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -1)
 features=
 for f in aes avx2 avx512f vaes vpclmulqdq sha_ni; do [[ "$flags" == *" $f "* ]] && features="$features$f "; done
 row 'CPU crypto instructions' "$features"
+if has lscpu; then
+ freq=$(lscpu 2>/dev/null | awk -F: '/^CPU max MHz:/{gsub(/^[ ]+/,"",$2);print $2;exit}')
+ if [ -z "$freq" ]; then freq=$(lscpu 2>/dev/null | awk -F: '/^CPU MHz:/{gsub(/^[ ]+/,"",$2);print $2;exit}'); fi
+ [ -n "$freq" ] && row 'Частота CPU (видимая)' "$freq МГц"
+fi
+if has dmidecode && [ "$(id -u)" -eq 0 ]; then
+ ddr=$(dmidecode -t 17 2>/dev/null | awk -F: '/^[[:space:]]*Type: (DDR[345]|LPDDR[345])/ {gsub(/^ +/,"",$2);print $2;exit}')
+ speed=$(dmidecode -t 17 2>/dev/null | awk -F: '/^[[:space:]]*Configured Memory Speed:/ {gsub(/^ +/,"",$2);print $2;exit}')
+ if [ -n "$ddr" ]; then row 'Память (данные DMI)' "$ddr / $speed (видимые виртуальной машине)"; fi
+fi
 row 'Uptime' "$(uptime -p 2>/dev/null || echo unknown)"
 row 'Architecture' "$(uname -m)"
 row 'Swap total' "$(awk '/SwapTotal:/ {printf "%.1f GiB", $2/1048576}' /proc/meminfo)"
@@ -174,7 +184,17 @@ if [ -r /proc/self/status ]; then row 'Effective capabilities' "$(awk '/^CapEff:
 headr 02 'DISK / MEMORY'
 has lsblk && lsblk -dn -o NAME,SIZE,ROTA,MODEL 2>/dev/null | head -5 | sed 's/^/  /'
 df -hT / 2>/dev/null | tail -1 | awk '{printf "  Filesystem                %s, free %s\n",$2,$5}'
-has free && free -h | awk '/^Mem:/ {printf "  Available memory         %s\n",$7}'
+has free && free -h | awk '/^Mem:/ {printf "  Доступно ОЗУ             %s\n",$7}'
+if has ip && has ethtool; then
+ nic=$(ip -4 route show default 2>/dev/null | awk 'NR==1 {for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1);exit}}')
+ if [ -n "$nic" ]; then
+  driver=$(ethtool -i "$nic" 2>/dev/null | awk -F: '/^driver:/ {gsub(/^ +/,"",$2);print $2}')
+  [ -n "$driver" ] || driver=unknown
+  row 'Сетевой адаптер' "$nic / $driver"
+  rec nic_driver "$driver"
+ fi
+fi
+row 'Тип накопителя' 'QEMU/VirtIO и ROTA не подтверждают физический HDD/SSD'
 if [ "$mode" = full ]; then
  if has fio && has jq; then
   available_kib=$(df -Pk /var/tmp 2>/dev/null | awk 'END {print $4}')
