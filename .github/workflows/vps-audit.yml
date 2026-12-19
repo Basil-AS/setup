@@ -1,0 +1,19 @@
+name: VPS audit
+on:
+  push:
+    paths:
+      - 'vps/**'
+      - '.github/workflows/vps-audit.yml'
+  pull_request:
+    paths:
+      - 'vps/**'
+      - '.github/workflows/vps-audit.yml'
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Shell syntax
+        run: bash -n vps/vps-audit.sh
+      - name: Offline functional tests
+        run: bash vps/tests/test-vps-audit.sh
