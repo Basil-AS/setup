@@ -215,7 +215,7 @@ if [ "$mode" = full ]; then
  else row 'Disk benchmark' 'fio/jq missing'; fi
 else row 'Disk benchmark' 'skipped (--full)'; fi
 headr 03 'VPN / KERNEL FEATURES'
-for m in wireguard amneziawg tun udp_tunnel ip6_udp_tunnel nf_tables nf_conntrack nf_nat tcp_bbr sch_fq sch_cake tls chacha20poly1305 libchacha20poly1305; do
+for m in wireguard amneziawg tun udp_tunnel ip6_udp_tunnel nf_tables nf_conntrack nf_nat tcp_bbr sch_fq sch_cake tls chacha20poly1305 libchacha20poly1305 xfrm_user af_key esp4 esp6 ah4 ah6 ip6_tunnel ip_tunnel sit vxlan ip_set nf_tproxy_ipv4 nf_tproxy_ipv6 xt_TPROXY xt_socket xt_MASQUERADE br_netfilter veth; do
  status=$(mod "$m"); row "$m" "$status"; rec "module_$m" "$status"
 done
 row 'TUN character device' "$(test -c /dev/net/tun && echo present || echo unavailable)"
@@ -224,12 +224,22 @@ row 'IPv6 forwarding' "$(sys net.ipv6.conf.all.forwarding)"
 row BBR "$(sys net.ipv4.tcp_congestion_control)"
 row 'Socket max RX/TX' "$(sys net.core.rmem_max) / $(sys net.core.wmem_max) bytes"
 row 'TUN access (current UID)' "$(test -r /dev/net/tun && test -w /dev/net/tun && echo device_accessible || echo unknown_or_denied)"
-for tool in wg awg nft iptables ip6tables ip netns; do
+for tool in wg wg-quick awg openvpn ipsec strongswan xray sing-box hysteria nft iptables ip6tables ip netns; do
  if [ "$tool" = netns ]; then continue; fi
  if has "$tool"; then state=available; else state=not_detected; fi
  row "Tool $tool" "$state"; rec "tool_$tool" "$state"
 done
 if [ -e /proc/self/ns/net ]; then row 'Network namespace' available; fi
+cap_hex=$(awk '/^CapEff:/ {print $2}' /proc/self/status 2>/dev/null)
+if [[ "$cap_hex" =~ ^[[:xdigit:]]+$ ]]; then
+ for capability in NET_ADMIN NET_RAW; do
+  bit=12; [ "$capability" = NET_RAW ] && bit=13
+  cap_state=permission_denied
+  if (( (16#$cap_hex & (1 << bit)) != 0 )); then cap_state=enabled; fi
+  row "Capability $capability" "$cap_state"
+  rec "cap_$capability" "$cap_state"
+ done
+fi
 row 'Available TCP CC' "$(sys net.ipv4.tcp_available_congestion_control)"
 row 'Default qdisc' "$(sys net.core.default_qdisc)"
 headr 04 'CPU / CRYPTO'
