@@ -311,18 +311,45 @@ if [ "$mode" = full ] && has getent && selected 4 && [ -z "$proxy" ]; then
   done
  fi
 fi
-if [ "$mode" = full ] && has curl; then
- for service in 'ChatGPT Web|https://chatgpt.com/' 'OpenAI API|https://api.openai.com/v1/models' 'Google Search|https://www.google.com/search?q=example' 'Google Accounts|https://accounts.google.com/' 'Gemini Web|https://gemini.google.com/app' 'Gemini API|https://generativelanguage.googleapis.com/v1beta/models' 'YouTube|https://www.youtube.com/' 'Claude Web|https://claude.ai/' 'Claude API|https://api.anthropic.com/v1/models'; do
+if has curl; then
+ services=(
+ 'ChatGPT Web|https://chatgpt.com/'
+ 'Google Search|https://www.google.com/search?q=example'
+ 'Gemini Web|https://gemini.google.com/app'
+ 'YouTube|https://www.youtube.com/'
+ 'Claude Web|https://claude.ai/'
+ )
+ service_timeout=5
+ if [ "$mode" = full ]; then
+  service_timeout=7
+  services+=(
+   'OpenAI API|https://api.openai.com/v1/models'
+   'Google Accounts|https://accounts.google.com/'
+   'Gemini API|https://generativelanguage.googleapis.com/v1beta/models'
+   'YouTube Music|https://music.youtube.com/'
+   'YouTube Premium|https://www.youtube.com/premium'
+   'Claude API|https://api.anthropic.com/v1/models'
+  )
+ fi
+ for service in "${services[@]}"; do
   name=$(printf %s "$service" | cut -d'|' -f1); url=$(printf %s "$service" | cut -d'|' -f2)
   for fam in "${families[@]}"; do
-   response=$(curl_probe "-$fam" -L -sS --connect-timeout 3 --max-time 7 -o /dev/null -w '%{http_code} %{url_effective}' "$url" 2>/dev/null || true)
+   response=$(curl_probe "-$fam" -L -sS --connect-timeout 3 --max-time "$service_timeout" -o /dev/null -w '%{http_code} %{url_effective}' "$url" 2>/dev/null || true)
    read -r status finalurl <<< "$response"
    [[ "$status" =~ ^[1-5][0-9][0-9]$ ]] || status=unavailable
    if [ "$status" = unavailable ]; then verdict=network_error
    elif [ "$status" = 401 ] || [ "$status" = 403 ]; then verdict=unknown_auth_or_policy
    elif [ "$status" = 429 ]; then verdict=unknown_rate_limited
    else verdict=unknown_http_reachable; fi
-   row "$name IPv$fam" "$status / $verdict (not model access)"
+   if [ "$lang" = ru ]; then
+    case "$verdict" in
+      network_error) message='не отвечает / ошибка сети';;
+      unknown_auth_or_policy) message='авторизация, защита или геоблок — не установлено';;
+      unknown_rate_limited) message='ограничение частоты запросов';;
+      *) message='HTTP отвечает; работа сервиса не подтверждена';;
+    esac
+    row "$name IPv$fam" "HTTP $status · $message"
+   else row "$name IPv$fam" "$status / $verdict (not model access)"; fi
    rec service_http "$name:$fam:$status:$verdict:$finalurl"
   done
  done
