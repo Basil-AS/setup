@@ -30,7 +30,8 @@ import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 
-VERSION = "2.2.0"
+VERSION = "2.3.0"
+LANGUAGE = "ru"
 PROFILES = {"quick":"Быстрый", "standard":"Обычный", "full":"Полный", "max":"Максимальный"}
 PROFILE_COLORS = {"quick":"32","standard":"36","full":"35","max":"33"}
 SERVERS = [
@@ -66,6 +67,45 @@ COLOR = False
 WIDTH = 79
 LIVE = False
 
+UI_EN={
+ "ОШИБКИ И НЕДОСТУПНЫЕ УЗЛЫ":"ERRORS / UNREACHABLE NODES",
+ "КАЧЕСТВО И ОБЪЁМ":"QUALITY / DATA VOLUME",
+ "СЕТЕВАЯ ДОСТУПНОСТЬ":"NETWORK REACHABILITY",
+ "ИЗМЕРЕНИЯ":"MEASUREMENTS",
+ "ПРОВЕРКА ПОРТА":"PORT CHECK",
+ "ИТОГ":"SUMMARY",
+ "ПОДГОТОВКА":"SETUP",
+ "Регионы":"Regions","Город":"City","Код":"Code","Узел":"Server",
+ "Статус":"Status","Причина":"Reason","Адрес / DNS":"Address / DNS",
+ "Режим":"Profile","Количество замеров":"Measurements",
+ "Повторы BUSY":"Busy retries","Попытки":"Attempts","Потери":"Loss",
+ "Отдача":"Upload","Приём":"Download","Дуплекс":"Duplex",
+ "Доступность":"Connectivity","Быстрый":"Quick","Обычный":"Standard",
+ "Полный":"Full","Максимальный":"Maximum",
+ "Время":"Duration","Параметр":"Parameter","Значение":"Value",
+ "Полезные данные ↑":"Payload uploaded ↑","Полезные данные ↓":"Payload downloaded ↓",
+ "Повторные попытки":"Retries","TCP-повторы":"TCP retransmissions",
+ "Готово":"OK","Занят":"Busy","Ошибка":"Error","Таймаут":"Timeout",
+ "Нет DNS":"No DNS","Нет маршрута":"No route","Отказ":"Refused",
+ "Отменён":"Cancelled","Не поддерж.":"Unsupported",
+ "01 / ГЕОГРАФИЯ":"01 / GEOGRAPHY",
+ "02 / СЕМЕЙСТВО IP":"02 / IP FAMILY",
+ "03 / УРОВЕНЬ ТЕСТИРОВАНИЯ":"03 / TEST PROFILE",
+ "04 / НАСТРОЙКИ НАГРУЗКИ":"04 / LOAD SETTINGS",
+ "05 / ГОТОВО К ЗАПУСКУ":"05 / READY TO START",
+ "НАПРАВЛЕНИЯ TCP":"TCP DIRECTIONS",
+ "ДИАГНОСТИКА И ОТЧЁТ":"DIAGNOSTICS / REPORT",
+ "НАСТРОЙКИ TCP":"TCP SETTINGS",
+ "Выбор":"Select","Автоматически":"Automatic",
+ "Москва":"Moscow","Москва и Реутов":"Moscow and Reutov",
+ "Все регионы":"All regions","Выбрать вручную":"Choose manually",
+ "Только отдача":"Upload only","Только приём":"Download only",
+ "Только дуплекс":"Duplex only","Доступность без нагрузки":"Connectivity without load",
+ "Свои параметры":"Custom settings"
+}
+def tr(value):
+    return UI_EN.get(str(value),str(value)) if LANGUAGE=="en" else str(value)
+
 def paint(s, code):
     return "\033[" + code + "m" + s + "\033[0m" if COLOR else s
 
@@ -100,11 +140,11 @@ def line(width=None):
 
 def section(title):
     print()
-    print(paint(title, "1;36"))
+    print(paint("  ━━  "+tr(title), "1;36"))
     line()
 
 def status_cell(status):
-    return (ST.get(status, status) if status else "—", PALETTE.get(status, "90"))
+    return (tr(ST.get(status, status)) if status else "—", PALETTE.get(status, "90"))
 
 def status_text(status):
     return paint(*status_cell(status))
@@ -112,7 +152,8 @@ def status_text(status):
 class Table:
     """Fixed columns with terminal-width-aware wrapping; ANSI applied after padding."""
     def __init__(self, headers, ideal, minimum, right=(), width=None):
-        self.headers = headers
+        self.headers = [tr(x) for x in headers]
+        headers = self.headers
         self.widths = list(ideal)
         self.right = set(right)
         self.limit = WIDTH if width is None else width
@@ -260,6 +301,7 @@ def parse_args(argv):
     ]:
         profiles.add_argument(flag, dest="profile", action="store_const", const=profile, help=help_text)
     p.set_defaults(profile="standard")
+    p.add_argument("--lang", choices=("auto","ru","en"), default="auto", help="interface language: auto/ru/en")
     p.add_argument("--interactive", action="store_true", help="открыть меню")
     p.add_argument("--non-interactive", action="store_true", help="без меню, даже без других параметров")
     p.add_argument("--udp", action="store_true", help="добавить UDP (один поток; при --bidir отдельно отдача/приём)")
@@ -1234,7 +1276,7 @@ def key_value_table(items):
     t.finish()
 
 def title_banner():
-    title = f"МТС  /  iPerf3  •  v{VERSION}"
+    title = f"MTS  /  iPerf3  •  v{VERSION}" if LANGUAGE=="en" else f"МТС  /  iPerf3  •  v{VERSION}"
     print(paint("  "+title,"1;36"),flush=True)
     print(paint("  "+"━"*max(1,min(60,WIDTH-4)),"36"),flush=True)
 
@@ -1276,9 +1318,11 @@ def save(out, rows, endpoints, elapsed, a):
 
 
 def main(argv):
-    global COLOR, WIDTH, LIVE
+    global COLOR, WIDTH, LIVE, LANGUAGE
     started = time.monotonic()
     a = parse_args(argv)
+    term_locale = (os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or "C").lower()
+    LANGUAGE = ("ru" if term_locale.startswith("ru") else "en") if a.lang=="auto" else a.lang
     WIDTH = min(112,max(25,shutil.get_terminal_size((80,24)).columns-1))
     COLOR = not a.no_color and (a.color=="always" or (a.color=="auto" and sys.stdout.isatty() and "NO_COLOR" not in os.environ and os.environ.get("TERM")!="dumb"))
     net=None
