@@ -215,22 +215,53 @@ headr(){ local n=$1 title=$2
  if [ "$lang" = ru ]; then title=$(title_ru "$n" "$title"); fi
  printf '\n%s  ┏━━ %s ━━ %s%s\n' "$CY" "$n" "$title" "$R"
 }
-row(){ local label=$1 val=$2 original=$2 color=$R
+ui_columns(){
+ if [ -t 1 ] && has tput; then UI_COLS=$(tput cols 2>/dev/null || echo 88); else UI_COLS=88; fi
+ [[ "$UI_COLS" =~ ^[0-9]+$ ]] || UI_COLS=88
+ ((UI_COLS<48)) && UI_COLS=48
+ ((UI_COLS>130)) && UI_COLS=130
+}
+ui_columns
+row(){
+ local label=$1 val=$2 original=$2 color=$R pad=0 leftwidth=30 span=
  if [ "$lang" = ru ]; then label=$(label_ru "$label"); val=$(value_ru "$val"); fi
  case "$original" in
- loaded|available|reachable|enabled|device_accessible) color=$GN;;
- *unknown*|*unavailable*|*'not detected'*|*not_detected*|*skipped*|*403*|*401*|*429*) color=$YL;;
+ loaded|available|reachable|enabled|device_accessible|true) color=$GN;;
+ *unknown*|*unavailable*|*'not detected'*|*not_detected*|*skipped*|*403*|*401*|*429*|false) color=$YL;;
  *100%*|*error*|*failed*) color=$RD;;
  esac
- width=90
- if [ -t 1 ] && has tput; then width=$(tput cols 2>/dev/null || echo 90); fi
- [[ "$width" =~ ^[0-9]+$ ]] || width=90
- if [ "$width" -lt 74 ]; then
-  printf '  %s%s%s\n    %s%s%s\n' "$DM" "$label" "$R" "$color" "$val" "$R"
- else
-  printf '  %s%-35s%s %s%s%s\n' "$DM" "$label" "$R" "$color" "$val" "$R"
+ if ((UI_COLS<75)); then
+  printf '  %s%s%s\n  %s%s%s\n' "$DM" "$label" "$R" "$color" "$val" "$R"
+  return
  fi
+ leftwidth=$((UI_COLS/3))
+ ((leftwidth>35)) && leftwidth=35
+ pad=$((leftwidth-${#label}))
+ ((pad<1)) && pad=1
+ printf '  %s%s%s%*s ' "$DM" "$label" "$R" "$pad" ''
+ span=$((UI_COLS-leftwidth-5))
+ while (("${#val}">span)); do
+  printf '%s%s%s\n' "$color" "${val:0:span}" "$R"
+  val=${val:span}
+  printf '%*s' "$((leftwidth+3))" ''
+ done
+ printf '%s%s%s\n' "$color" "$val" "$R"
 }
+ui_module_grid(){
+ local names=$1 m status mark col=0 columns=1 w=31
+ ((UI_COLS>=75)) && columns=2
+ ((UI_COLS>=106)) && columns=3
+ for m in $names; do
+  status=$(mod "$m")
+  case "$status" in loaded) mark="${GN}✓${R}";; available) mark="${CY}○${R}";; *) mark="${DM}·${R}";; esac
+  printf '  %-20s %s%*s' "$m" "$mark" "$((w-23))" ''
+  col=$((col+1))
+  rec "module_$m" "$status"
+  if ((col>=columns)); then printf '\n';col=0;fi
+ done
+ ((col==0)) || printf '\n'
+}
+
 sys(){ sysctl -n "$1" 2>/dev/null || echo unknown; }
 mod(){ if [ -d "/sys/module/$1" ]; then echo loaded; elif has modinfo && modinfo "$1" >/dev/null 2>&1; then echo available; else echo 'not detected'; fi; }
 ipcheck(){ curl_probe "-$1" -fsSL --connect-timeout 3 --max-time 6 "https://api$1.ipify.org" 2>/dev/null | tr -d '\r\n' || true; }
@@ -308,9 +339,11 @@ if [ "$mode" = full ]; then
  else row 'Disk benchmark' 'fio/jq missing'; fi
 else row 'Disk benchmark' 'skipped (--full)'; fi
 headr 03 'VPN / KERNEL FEATURES'
-for m in wireguard amneziawg tun udp_tunnel ip6_udp_tunnel nf_tables nf_conntrack nf_nat tcp_bbr sch_fq sch_cake tls chacha20poly1305 libchacha20poly1305 xfrm_user af_key esp4 esp6 ah4 ah6 ip6_tunnel ip_tunnel sit vxlan ip_set nf_tproxy_ipv4 nf_tproxy_ipv6 xt_TPROXY xt_socket xt_MASQUERADE br_netfilter veth; do
- status=$(mod "$m"); row "$m" "$status"; rec "module_$m" "$status"
-done
+row 'Группы модулей' '✓ загружен   ○ доступен   · не обнаружен'
+ui_module_grid 'wireguard amneziawg tun udp_tunnel ip6_udp_tunnel chacha20poly1305 libchacha20poly1305'
+ui_module_grid 'nf_tables nf_conntrack nf_nat nf_tproxy_ipv4 nf_tproxy_ipv6 xt_TPROXY xt_socket xt_MASQUERADE'
+ui_module_grid 'tcp_bbr sch_fq sch_cake tls xfrm_user af_key esp4 esp6 ah4 ah6'
+ui_module_grid 'ip6_tunnel ip_tunnel sit vxlan ip_set br_netfilter veth'
 row 'TUN character device' "$(test -c /dev/net/tun && echo present || echo unavailable)"
 row 'IPv4 forwarding' "$(sys net.ipv4.ip_forward)"
 row 'IPv6 forwarding' "$(sys net.ipv6.conf.all.forwarding)"
