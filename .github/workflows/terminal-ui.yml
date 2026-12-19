@@ -1,0 +1,27 @@
+name: Unified terminal tools
+on:
+  push:
+    paths:
+      - 'iperf-mts.sh'
+      - 'tests/test_iperf_mts.py'
+      - 'vps/**'
+      - '.github/workflows/terminal-ui.yml'
+  pull_request:
+    paths:
+      - 'iperf-mts.sh'
+      - 'tests/test_iperf_mts.py'
+      - 'vps/**'
+      - '.github/workflows/terminal-ui.yml'
+jobs:
+  terminal-tools:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Bash syntax
+        run: |
+          bash -n iperf-mts.sh
+          bash -n vps/vps-audit.sh
+      - name: MTS iperf offline suite
+        run: python3 -m unittest discover -s tests -p 'test_iperf_mts.py' -v
+      - name: VPS audit offline suite
+        run: bash vps/tests/test-vps-audit.sh
