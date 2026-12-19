@@ -418,6 +418,27 @@ if [ -n "$iperf_target" ]; then
   fi
  fi
 fi
+if has curl; then
+ row 'ПРОВЕРКА ИНТЕРНЕТ-СВЯЗНОСТИ' 'стандартные HTTP endpoint ОС'
+ probe_sites=(
+ 'Google connectivity|https://www.google.com/generate_204|204'
+ 'Apple captive portal|https://captive.apple.com/hotspot-detect.html|200'
+ 'Microsoft NCSI|http://www.msftconnecttest.com/connecttest.txt|200'
+ )
+ for item in "${probe_sites[@]}"; do
+  name=$(printf %s "$item" | cut -d'|' -f1)
+  url=$(printf %s "$item" | cut -d'|' -f2)
+  expected=$(printf %s "$item" | cut -d'|' -f3)
+  for fam in 4 6; do
+   selected "$fam" || continue
+   result=$(curl_probe "-$fam" -sS -L --connect-timeout 2 --max-time 5 -o /dev/null -w '%{http_code}' "$url" 2>/dev/null || true)
+   verdict=unknown
+   [ "$result" = "$expected" ] && verdict=http_expected
+   row "$name IPv$fam" "HTTP $result; $verdict (без проверки содержания)"
+   rec "connectivity_$fam" "$name:$result:$verdict"
+  done
+ done
+fi
 headr 07 'IP REPUTATION / SERVICES'
 if [ -n "$proxy" ]; then row Proxy "SOCKS5: target IP family may be selected by proxy"; rec proxy_family "unverified"; fi
 if [ -n "$bind" ]; then row Interface "selected (local routing must support binding)"; fi
@@ -656,6 +677,7 @@ def source_for(k):
  if k.startswith('region_claude_'): return 'https://claude.ai/api/bootstrap'
  if k.startswith('upload_') or k.startswith('download_'): return 'https://speed.cloudflare.com/'
  if k.startswith('iperf_'): return 'user-specified iperf3 server'
+ if k.startswith('connectivity_'): return 'Google generate_204 / Apple captive / Microsoft NCSI'
  if k.startswith('proxycheck_'): return 'https://proxycheck.io/api/'
  if k.startswith('youtube_gl_'): return 'https://www.youtube.com/ INNERTUBE_CONTEXT_GL'
  if k.startswith('cf_trace_'): return 'https://claude.ai/cdn-cgi/trace'
