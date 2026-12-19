@@ -212,10 +212,14 @@ failed_or_unknown) echo 'ошибка / неизвестно';;
 'unknown; do not infer cleanliness from a single source') echo 'недостаточно данных';;
 'review outbound IP and route before sharing') echo 'не публикуйте IP и сетевые сведения';;
 *) echo "$1";; esac; }
-headr(){ local n=$1 title=$2
+headr(){ local n=$1 title=$2 rule size
  if [ "$lang" = ru ]; then title=$(title_ru "$n" "$title"); fi
  printf '\n%s  ━━ %s  %s%s\n' "$CY" "$n" "$title" "$R"
- printf '%s  %s%s\n' "$DM" '─────────────────────────────────────────────────────────────' "$R"
+ size=$((UI_COLS-4))
+ ((size>0)) || size=40
+ printf -v rule '%*s' "$size" ''
+ rule=${rule// /─}
+ printf '%s  %s%s\n' "$DM" "$rule" "$R"
 }
 ui_columns(){
  if [ -t 1 ] && has tput; then UI_COLS=$(tput cols 2>/dev/null || echo 88); else UI_COLS=88; fi
@@ -717,6 +721,16 @@ region_label(){
  google_search) echo 'Google Search';; amazon) echo Amazon;; grok) echo Grok;; qwen) echo Qwen;;
  esac
 }
+service_cell(){
+ local value=$1 padded
+ if [[ "$value" =~ ^[A-Z]{2}$ ]]; then
+  printf -v padded '%-9s' "✓ $value"
+  printf '%s%s%s' "$GN" "$padded" "$R"
+ else
+  printf -v padded '%-9s' '—'
+  printf '%s%s%s' "$YL" "$padded" "$R"
+ fi
+}
 if [ "$services_level" != none ] && has curl; then
  catalog='google youtube chatgpt claude gemini'
  if [ "$services_level" = popular ] || [ "$services_level" = all ]; then
@@ -737,7 +751,11 @@ if [ "$services_level" != none ] && has curl; then
   done
   [ "$r4" = unknown ] && r4='—'
   [ "$r6" = unknown ] && r6='—'
-  printf '  %-22s │ %-9s │ %-9s\n' "$(region_label "$svc")" "$r4" "$r6"
+  if ((UI_COLS<60)); then
+   printf '  %s  IPv4:%s  IPv6:%s\n' "$(region_label "$svc")" "$r4" "$r6"
+  else
+   printf '  %-22s │ %s │ %s\n' "$(region_label "$svc")" "$(service_cell "$r4")" "$(service_cell "$r6")"
+  fi
  done
  printf '  %s%s%s\n' "$DM" '───────────────────────┴───────────┴───────────' "$R"
  row 'Методика' "$( [ "$lang" = ru ] && echo 'Страна из ответа сервиса; отсутствие не означает блокировку.' || echo 'Service-provided country only; missing does not prove a block.' )"
