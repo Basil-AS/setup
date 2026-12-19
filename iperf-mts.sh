@@ -180,7 +180,7 @@ class Table:
             self.rule()
 
     def render(self, cells):
-        values = [c if isinstance(c,tuple) else (str(c),"") for c in cells]
+        values = [(tr(c[0]),c[1]) if isinstance(c,tuple) else (tr(c),"") for c in cells]
         if len(values) != len(self.headers):
             raise ValueError("Неверное количество столбцов")
         if self.vertical:
