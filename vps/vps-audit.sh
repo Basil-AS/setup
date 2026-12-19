@@ -1,33 +1,118 @@
 #!/usr/bin/env bash
 # VPS Audit: bounded, read-only-first Linux VPS inspection.
 set -u
+original_locale="${LC_ALL:-${LC_MESSAGES:-${LANG:-C}}}"
 export LC_ALL=C
-mode=quick; json=; family_filter=; bind=; proxy=; browser=0; browser_dir=; lang=ru; iperf_target=
+mode=quick; json=; family_filter=; bind=; proxy=; browser=0; browser_dir=; lang=auto; iperf_target=
+services_level=auto; interactive=auto; color_choice=auto; argv_count=$#
 while [ "$#" -gt 0 ]; do
  x=$1; shift
  case "$x" in
- --quick) mode=quick;; --full) mode=full;;
+ --quick) mode=quick;; --standard) mode=standard;; --full) mode=full;; --max) mode=max;;
+ --interactive) interactive=yes;; --non-interactive) interactive=no;;
+ --services=basic|--services=popular|--services=all|--services=none) services_level=${x#*=};;
+ --color=auto|--color=always|--color=never) color_choice=${x#*=};;
  --json) json=-;; --json=*) json=$(printf %s "$x" | cut -d= -f2-);;
  --ipv4) family_filter=4;; --ipv6) family_filter=6;;
- --lang=ru|--ru) lang=ru;; --lang=en|--en) lang=en;;
+ --lang=ru|--ru) lang=ru;; --lang=en|--en) lang=en;; --lang=auto) lang=auto;;
  --interface=*) bind=$(printf %s "$x" | cut -d= -f2-);;
  --interface) [ "$#" -gt 0 ] || exit 2; bind=$1; shift;;
  --proxy=*) proxy=$(printf %s "$x" | cut -d= -f2-);;
  --proxy) [ "$#" -gt 0 ] || exit 2; proxy=$1; shift;;
  --browser) browser=1;; --browser-dir=*) browser_dir=$(printf %s "$x" | cut -d= -f2-); browser=1;;
  --iperf=*) iperf_target=$(printf %s "$x" | cut -d= -f2-);;
- --no-color) export NO_COLOR=1;;
+ --no-color) export NO_COLOR=1; color_choice=never;;
  --help|-h)
- echo 'Usage: bash vps-audit.sh [--quick|--full] [--json[=FILE]] [--ipv4|--ipv6] [--lang=ru|en] [--interface IFACE_OR_IP] [--proxy socks5h://HOST:PORT] [--browser]'
- echo 'По умолчанию: русский интерфейс, без установки пакетов и изменения сети.'
- echo '--quick: быстрая диагностика; --full: ограниченные нагрузочные тесты.'
- echo '--json: только машиночитаемый JSON в stdout; --json=FILE: отчёт в файл.'
- echo '--ipv4 / --ipv6: проверять одно семейство; --lang=en: English.\n--iperf=HOST:PORT (только --full): TCP и UDP по указанному серверу.'
- echo 'Пример: curl -fsSL <REVIEWED_SCRIPT_URL> | bash -s -- --full'
- exit 0;;
+  printf '%s\n' 'VPS Audit — usage / справка'
+  printf '%s\n' '  --quick | --standard | --full | --max'
+  printf '%s\n' '  --interactive | --non-interactive'
+  printf '%s\n' '  --services=basic|popular|all|none'
+  printf '%s\n' '  --lang=auto|ru|en  --color=auto|always|never'
+  printf '%s\n' '  --ipv4 | --ipv6  --json[=FILE]  --no-color'
+  printf '%s\n' '  --interface=IFACE_OR_IP  --proxy=socks5h://HOST:PORT'
+  printf '%s\n' '  --iperf=HOST:PORT   --browser [--browser-dir=PATH]'
+  printf '%s\n' '  No args: interactive TTY wizard; non-TTY defaults to quick.'
+  printf '%s\n' '  Quick: inventory; Standard: wider services; Full/Max: bounded load.'
+  exit 0;;
  *) echo "Неизвестный параметр: $x" >&2; exit 2;;
  esac
 done
+# Preserve caller locale before deterministic parsing overrides.
+requested_locale=$(printf '%s' "$original_locale" | tr '[:upper:]' '[:lower:]')
+if [ "$lang" = auto ]; then
+ case "$requested_locale" in ru*|ru_*|ru-*) lang=ru;; *) lang=en;; esac
+fi
+profile_heavy(){ [ "$mode" = full ] || [ "$mode" = max ]; }
+profile_at_least_standard(){ [ "$mode" != quick ]; }
+choose_tty(){
+ local prompt=$1 default=$2 options=$3 answer
+ while :; do
+  printf '\n%s\n' "$prompt" >&9
+  printf '%s\n' "$options" >&9
+  printf '[%s] > ' "$default" >&9
+  IFS= read -r answer <&9 || return 130
+  answer=${answer:-$default}
+  case "$answer" in q|Q|quit|exit|й|Й) return 130;; esac
+  local limit
+  limit=$(printf "%s\n" "$options" | grep -cE "^[0-9]+[[:space:]]" || true)
+  if [[ "$answer" =~ ^[0-9]+$ ]] && ((answer>=1 && answer<=limit)); then REPLY=$answer; return 0; fi
+  printf '%s\n' 'Invalid choice / Неверный выбор' >&9
+ done
+}
+run_wizard(){
+ exec 9<>/dev/tty || return 2
+ printf '\n%s\n' '━━━━━━━━  VPS AUDIT  •  SETUP / НАСТРОЙКА  ━━━━━━━━' >&9
+ printf '%s\n' 'Enter: recommended · q: exit / выход' >&9
+ if [ "$lang" = ru ]; then
+  choose_tty '01 / ПОЛНОТА ТЕСТА' 2 \
+'1  ✓ Быстрый      Только обзор · минимальная нагрузка
+2  ◆ Обычный      Обзор + расширенные сайты · без fio (рекомендуется)
+3  ◈ Полный       CPU/крипто/диск/сеть + репутация · нагрузка
+4  ★ Максимум     Увеличенные лимиты и полный каталог · максимальная нагрузка' || return $?
+ else
+  choose_tty '01 / TEST PROFILE' 2 \
+'1  ✓ Quick        Inventory + lightweight websites
+2  ◆ Standard     Wider service checks, no disk benchmark (recommended)
+3  ◈ Full         CPU, crypto, disk, throughput and reputation
+4  ★ Maximum      Larger bounded tests and complete catalog' || return $?
+ fi
+ case "$REPLY" in 1) mode=quick;;2) mode=standard;;3) mode=full;;4) mode=max;; esac
+ choose_tty '02 / IP FAMILY / СЕМЕЙСТВО IP' 1 \
+'1  IPv4 + IPv6
+2  Только IPv4 / IPv4 only
+3  Только IPv6 / IPv6 only' || return $?
+ case "$REPLY" in 1) family_filter=;;2) family_filter=4;;3) family_filter=6;; esac
+ choose_tty '03 / СЕРВИСЫ / SERVICES' 2 \
+'1  Базовые / Basic: Google, ChatGPT, Claude, Gemini, YouTube
+2  Популярные / Popular: + Netflix, Disney+, Spotify, Prime, Twitch...
+3  Все / All: расширенный каталог + экспериментальные сигналы
+4  Без сервисов / None (только системные проверки)' || return $?
+ case "$REPLY" in 1) services_level=basic;;2) services_level=popular;;3) services_level=all;;4) services_level=none;; esac
+ if profile_heavy; then
+  choose_tty '04 / НАГРУЗКА И РЕСУРСЫ / LOAD' 1 \
+'1  Рекомендованные пределы / Use profile limits
+2  Назад к стандартному режиму / Downgrade to standard
+3  Только обзор / Downgrade to quick' || return $?
+  case "$REPLY" in 2) mode=standard;;3) mode=quick;; esac
+ fi
+ choose_tty '05 / ПОДТВЕРЖДЕНИЕ / CONFIRM' 1 \
+'1  ▶ Запустить / Start
+2  ✕ Отмена / Cancel' || return $?
+ [ "$REPLY" = 1 ] || return 130
+ exec 9>&-
+ return 0
+}
+if [ "$interactive" = yes ] || { [ "$interactive" = auto ] && [ "$argv_count" -eq 0 ] && [ -t 1 ] && [ -r /dev/tty ]; }; then
+ if ! run_wizard; then
+  printf '%s\n' 'Отменено / Cancelled.' >&2
+  exit 130
+ fi
+fi
+if [ "$services_level" = auto ]; then
+ case "$mode" in quick) services_level=basic;;standard) services_level=popular;;*) services_level=all;; esac
+fi
+if [ "$color_choice" = never ]; then export NO_COLOR=1; fi
+if [ "$color_choice" = always ]; then export VPS_FORCE_COLOR=1; fi
 if [ -n "$proxy" ] && [[ "$proxy" != socks5h://* && "$proxy" != socks5://* ]]; then
  echo "Поддерживаются только адреса SOCKS5" >&2; exit 2
 fi
@@ -43,10 +128,10 @@ curlopts=()
 curl_probe(){ command curl "${curlopts[@]}" "$@"; }
 selected(){ [ -z "$family_filter" ] || [ "$family_filter" = "$1" ]; }
 has(){ command -v "$1" >/dev/null 2>&1; }
-if [ "$lang" = ru ] && has locale && locale -a 2>/dev/null | grep -qiE '^(C\.utf8|C\.UTF-8)$'; then
+if has locale && locale -a 2>/dev/null | grep -qiE '^(C\.utf8|C\.UTF-8)$'; then
  export LC_ALL=C.UTF-8
 fi
-if [ -t 1 ] && [ -z "$(printenv NO_COLOR 2>/dev/null)" ] && [ "$(printenv TERM 2>/dev/null)" != dumb ]; then
+if { [ -t 1 ] || [ "${VPS_FORCE_COLOR:-}" = 1 ]; } && [ -z "${NO_COLOR+x}" ] && { [ "${TERM:-}" != dumb ] || [ "${VPS_FORCE_COLOR:-}" = 1 ]; }; then
  CY=$'\033[1;36m'; GN=$'\033[1;32m'; YL=$'\033[1;33m'
  RD=$'\033[1;31m'; DM=$'\033[2m'; B=$'\033[1m'; R=$'\033[0m'
 else CY= GN= YL= RD= DM= B= R=; fi
@@ -112,6 +197,28 @@ label_ru(){ case "$1" in
 'Claude IPv4 CF trace') echo 'Claude IPv4 · CDN';;
 'Claude IPv6 CF trace') echo 'Claude IPv6 · CDN';;
 *) echo "$1";; esac; }
+label_en(){ case "$1" in
+ 'Частота CPU (видимая)') printf '%s\n' 'Visible CPU clock';;
+ 'Память (данные DMI)') printf '%s\n' 'Guest DMI memory';;
+ 'Сетевой адаптер') printf '%s\n' 'Network interface';;
+ 'Тип накопителя') printf '%s\n' 'Disk type caveat';;
+ 'Группы модулей') printf '%s\n' 'Kernel modules';;
+ 'ПРОВЕРКА ИНТЕРНЕТ-СВЯЗНОСТИ') printf '%s\n' 'Internet connectivity';;
+ 'Методика') printf '%s\n' 'Method';;
+ 'Сервисы') printf '%s\n' 'Services';;
+ 'IPv4 / IPv6 (выход)') printf '%s\n' 'Outbound IPv4 / IPv6';;
+ 'VPN маршрутизация 4/6') printf '%s\n' 'VPN forwarding 4/6';;
+ 'Региональные проверки') printf '%s\n' 'Service region probes';;
+ 'Ответов DNSBL') printf '%s\n' 'DNSBL lookups';;
+ 'Внимание: AmneziaWG') printf '%s\n' 'Attention: AmneziaWG';;
+ 'Внимание: IPv6 VPN') printf '%s\n' 'Attention: IPv6 VPN';;
+ 'Ограничение оценки') printf '%s\n' 'Interpretation limit';;
+ 'Нагрузочные тесты') printf '%s\n' 'Load benchmarks';;
+ 'Время выполнения') printf '%s\n' 'Elapsed time';;
+ 'Устройство TUN') printf '%s\n' 'TUN device';;
+ 'Доступно ОЗУ') printf '%s\n' 'Available RAM';;
+ 'Версия') printf '%s\n' 'Version';;
+ *) printf '%s\n' "$1";; esac; }
 value_ru(){ case "$1" in
 loaded) echo 'загружен';;
 available) echo 'доступен';;
@@ -127,40 +234,86 @@ failed_or_unknown) echo 'ошибка / неизвестно';;
 'unknown; do not infer cleanliness from a single source') echo 'недостаточно данных';;
 'review outbound IP and route before sharing') echo 'не публикуйте IP и сетевые сведения';;
 *) echo "$1";; esac; }
-headr(){ local n=$1 title=$2
+headr(){ local n=$1 title=$2 rule size
  if [ "$lang" = ru ]; then title=$(title_ru "$n" "$title"); fi
- printf '\n%s  ┏━━ %s ━━ %s%s\n' "$CY" "$n" "$title" "$R"
+ printf '\n%s  ━━ %s  %s%s\n' "$CY" "$n" "$title" "$R"
+ size=$((UI_COLS-4))
+ ((size>0)) || size=40
+ printf -v rule '%*s' "$size" ''
+ rule=${rule// /─}
+ printf '%s  %s%s\n' "$DM" "$rule" "$R"
 }
-row(){ local label=$1 val=$2 original=$2 color=$R
- if [ "$lang" = ru ]; then label=$(label_ru "$label"); val=$(value_ru "$val"); fi
+ui_columns(){
+ if [ -t 1 ] && has tput; then UI_COLS=$(tput cols 2>/dev/null || echo 88); else UI_COLS=88; fi
+ [[ "$UI_COLS" =~ ^[0-9]+$ ]] || UI_COLS=88
+ ((UI_COLS<48)) && UI_COLS=48
+ ((UI_COLS>130)) && UI_COLS=130
+}
+ui_columns
+row(){
+ local label=$1 val=$2 original=$2 color=$R pad=0 leftwidth=30 span=
+ if [ "$lang" = ru ]; then label=$(label_ru "$label"); val=$(value_ru "$val"); else label=$(label_en "$label"); fi
  case "$original" in
- loaded|available|reachable|enabled|device_accessible) color=$GN;;
- *unknown*|*unavailable*|*'not detected'*|*not_detected*|*skipped*|*403*|*401*|*429*) color=$YL;;
+ loaded|available|reachable|enabled|device_accessible|true) color=$GN;;
+ *unknown*|*unavailable*|*'not detected'*|*not_detected*|*skipped*|*403*|*401*|*429*|false) color=$YL;;
  *100%*|*error*|*failed*) color=$RD;;
  esac
- width=90
- if [ -t 1 ] && has tput; then width=$(tput cols 2>/dev/null || echo 90); fi
- [[ "$width" =~ ^[0-9]+$ ]] || width=90
- if [ "$width" -lt 74 ]; then
-  printf '  %s%s%s\n    %s%s%s\n' "$DM" "$label" "$R" "$color" "$val" "$R"
- else
-  printf '  %s%-35s%s %s%s%s\n' "$DM" "$label" "$R" "$color" "$val" "$R"
+ if ((UI_COLS<75)); then
+  printf '  %s%s%s\n  %s%s%s\n' "$DM" "$label" "$R" "$color" "$val" "$R"
+  return
  fi
+ leftwidth=$((UI_COLS/3))
+ ((leftwidth>35)) && leftwidth=35
+ pad=$((leftwidth-${#label}))
+ ((pad<1)) && pad=1
+ printf '  %s%s%s%*s ' "$DM" "$label" "$R" "$pad" ''
+ span=$((UI_COLS-leftwidth-5))
+ while (("${#val}">span)); do
+  printf '%s%s%s\n' "$color" "${val:0:span}" "$R"
+  val=${val:span}
+  printf '%*s' "$((leftwidth+3))" ''
+ done
+ printf '%s%s%s\n' "$color" "$val" "$R"
 }
+ui_module_grid(){
+ local names=$1 m status mark col=0 columns=1 w=31
+ ((UI_COLS>=75)) && columns=2
+ ((UI_COLS>=106)) && columns=3
+ for m in $names; do
+  status=$(mod "$m")
+  case "$status" in loaded) mark="${GN}✓${R}";; available) mark="${CY}○${R}";; *) mark="${DM}·${R}";; esac
+  printf '  %-20s %s%*s' "$m" "$mark" "$((w-23))" ''
+  col=$((col+1))
+  rec "module_$m" "$status"
+  if ((col>=columns)); then printf '\n';col=0;fi
+ done
+ ((col==0)) || printf '\n'
+}
+
 sys(){ sysctl -n "$1" 2>/dev/null || echo unknown; }
 mod(){ if [ -d "/sys/module/$1" ]; then echo loaded; elif has modinfo && modinfo "$1" >/dev/null 2>&1; then echo available; else echo 'not detected'; fi; }
 ipcheck(){ curl_probe "-$1" -fsSL --connect-timeout 3 --max-time 6 "https://api$1.ipify.org" 2>/dev/null | tr -d '\r\n' || true; }
 valid(){ if [ "$1" = 4 ]; then [[ "$2" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; else [[ "$2" == *:* ]]; fi; }
 tmp=$(mktemp); trap 'rm -f -- "$tmp"' EXIT
 rec(){ printf '%s\t%s\t%s\n' "$1" "$2" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >> "$tmp"; }
-if [ "$lang" = ru ]; then
- printf '\n%s╔══════════════════════════════════════════════════════════════════════╗%s\n' "$CY" "$R"
- printf '%s║%s   VPS AUDIT 0.3.0       ДИАГНОСТИКА И ОЦЕНКА VPS              %s║%s\n' "$CY" "$B" "$CY" "$R"
- printf '%s╚══════════════════════════════════════════════════════════════════════╝%s\n' "$CY" "$R"
- printf '  Дата: %s   Режим: %s\n' "$(date -u '+%F %T UTC')" "$mode"
-else
- echo "VPS AUDIT 0.3.0 | $(date -u '+%F %T UTC') | $mode"
+case "$mode" in
+ quick) grade='I   ■□□□'; intensity='minimal'; note_ru='Без нагрузочных бенчмарков'; note_en='No load benchmarks';;
+ standard) grade='II  ■■□□'; intensity='low'; note_ru='Расширенные сервисы, без тяжёлого диска';note_en='Wider services, no disk load';;
+ full) grade='III ■■■□'; intensity='medium'; note_ru='Ограниченные CPU/диск/сеть';note_en='Bounded CPU/disk/network';;
+ max) grade='IV  ■■■■'; intensity='high'; note_ru='Повышенная нагрузка и охват';note_en='Higher load and widest catalog';;
+esac
+fio_size=128M; fio_seconds=6; fio_min_kib=300000; bench_seconds=4; crypto_seconds=2; dl_bytes=25000000; up_mib=10
+if [ "$mode" = max ]; then
+ fio_size=256M; fio_seconds=10; fio_min_kib=450000; bench_seconds=8; crypto_seconds=4; dl_bytes=100000000; up_mib=20
 fi
+printf '\n%s  VPS AUDIT   v0.4.0%s\n' "$CY" "$R"
+printf '  %s%s%s  ·  %s  ·  %s  ·  IPv%s\n' "$B" "$grade" "$R" "$mode" "$(date -u '+%F %T UTC')" "${family_filter:-4+6}"
+if [ "$lang" = ru ]; then
+ printf '  %s%s · %s · сервисы: %s%s\n' "$DM" "$intensity" "$note_ru" "$services_level" "$R"
+else
+ printf '  %s%s · %s · services: %s%s\n' "$DM" "$intensity" "$note_en" "$services_level" "$R"
+fi
+
 headr 01 'HARDWARE / HYPERVISOR'
 os=$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | tr -d '"' | head -1)
 cpu=$(sed -n 's/^model name[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -1)
@@ -170,10 +323,21 @@ ram=$(awk '/MemTotal:/ {printf "%.1f GiB",$2/1048576}' /proc/meminfo)
 row OS "$os"; row Kernel "$(uname -r)"; row Hypervisor "$virt"
 row CPU "$cpu"; row vCPU "$vcpu"; row RAM "$ram"
 rec os "$os"; rec cpu "$cpu"; rec virt "$virt"; rec vcpu "$vcpu"
-flags=" $(sed -n 's/^flags[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -1) "
-features=
-for f in aes avx2 avx512f vaes vpclmulqdq sha_ni; do [[ "$flags" == *" $f "* ]] && features="$features$f "; done
-row 'CPU crypto instructions' "$features"
+flags=" $(awk -F: '/^flags[ \t]*:|^Features[ \t]*:/ {print $2;exit}' /proc/cpuinfo) "
+cpu_group(){
+ local items=$1 flag found=
+ for flag in $items; do
+  [[ "$flags" == *" $flag "* ]] && found="$found $flag"
+ done
+ found=${found# }
+ printf '%s' "${found:-not exposed}"
+}
+row 'CPU crypto instructions' "$(cpu_group 'aes pclmulqdq vpclmulqdq vaes sha_ni sha1 sha2 sha3 sha512 pmull crc32')"
+row 'CPU vector features' "$(cpu_group 'sse4_1 sse4_2 ssse3 avx avx2 avx512f asimd sve sve2 fma bmi1 bmi2')"
+row 'CPU entropy & virtualization' "$(cpu_group 'rdrand rdseed vmx svm hypervisor')"
+rec cpu_flags_crypto "$(cpu_group 'aes pclmulqdq vpclmulqdq vaes sha_ni sha1 sha2 sha3 sha512 pmull crc32')"
+rec cpu_flags_vector "$(cpu_group 'sse4_1 sse4_2 ssse3 avx avx2 avx512f asimd sve sve2 fma bmi1 bmi2')"
+
 if has lscpu; then
  freq=$(lscpu 2>/dev/null | awk -F: '/^CPU max MHz:/{gsub(/^[ ]+/,"",$2);print $2;exit}')
  if [ -z "$freq" ]; then freq=$(lscpu 2>/dev/null | awk -F: '/^CPU MHz:/{gsub(/^[ ]+/,"",$2);print $2;exit}'); fi
@@ -209,14 +373,14 @@ if has ip && has ethtool; then
  fi
 fi
 row 'Тип накопителя' 'QEMU/VirtIO и ROTA не подтверждают физический HDD/SSD'
-if [ "$mode" = full ]; then
+if profile_heavy; then
  if has fio && has jq; then
   available_kib=$(df -Pk /var/tmp 2>/dev/null | awk 'END {print $4}')
-  if [[ "$available_kib" =~ ^[0-9]+$ ]] && [ "$available_kib" -gt 300000 ]; then
+  if [[ "$available_kib" =~ ^[0-9]+$ ]] && [ "$available_kib" -gt "$fio_min_kib" ]; then
    root=$(mktemp -d /var/tmp/vps-audit.XXXXXXXX) || root=
   else root=; row 'Disk 4K randrw 70/30' 'skipped: free space below 300 MiB'; fi
   if [ -n "$root" ]; then
-   raw=$(fio --name=probe --filename="$root/data" --size=128M --rw=randrw --rwmixread=70 --bs=4k --direct=1 --ioengine=libaio --iodepth=16 --numjobs=1 --runtime=6 --time_based --group_reporting --eta=never --output-format=json 2>/dev/null || true)
+   raw=$(fio --name=probe --filename="$root/data" --size="$fio_size" --rw=randrw --rwmixread=70 --bs=4k --direct=1 --ioengine=libaio --iodepth=16 --numjobs=1 --runtime="$fio_seconds" --time_based --group_reporting --eta=never --output-format=json 2>/dev/null || true)
    rm -rf -- "$root"
    disk=$(printf %s "$raw" | jq -r 'if .jobs[0].error == 0 then "read " + (.jobs[0].read.iops|floor|tostring) + " / write " + (.jobs[0].write.iops|floor|tostring) + " IOPS" else empty end' 2>/dev/null)
    row 'Disk 4K randrw 70/30' "$disk"; rec disk "$disk"
@@ -224,9 +388,11 @@ if [ "$mode" = full ]; then
  else row 'Disk benchmark' 'fio/jq missing'; fi
 else row 'Disk benchmark' 'skipped (--full)'; fi
 headr 03 'VPN / KERNEL FEATURES'
-for m in wireguard amneziawg tun udp_tunnel ip6_udp_tunnel nf_tables nf_conntrack nf_nat tcp_bbr sch_fq sch_cake tls chacha20poly1305 libchacha20poly1305 xfrm_user af_key esp4 esp6 ah4 ah6 ip6_tunnel ip_tunnel sit vxlan ip_set nf_tproxy_ipv4 nf_tproxy_ipv6 xt_TPROXY xt_socket xt_MASQUERADE br_netfilter veth; do
- status=$(mod "$m"); row "$m" "$status"; rec "module_$m" "$status"
-done
+row 'Группы модулей' '✓ загружен   ○ доступен   · не обнаружен'
+ui_module_grid 'wireguard amneziawg tun udp_tunnel ip6_udp_tunnel chacha20poly1305 libchacha20poly1305'
+ui_module_grid 'nf_tables nf_conntrack nf_nat nf_tproxy_ipv4 nf_tproxy_ipv6 xt_TPROXY xt_socket xt_MASQUERADE'
+ui_module_grid 'tcp_bbr sch_fq sch_cake tls xfrm_user af_key esp4 esp6 ah4 ah6'
+ui_module_grid 'ip6_tunnel ip_tunnel sit vxlan ip_set br_netfilter veth'
 row 'TUN character device' "$(test -c /dev/net/tun && echo present || echo unavailable)"
 row 'IPv4 forwarding' "$(sys net.ipv4.ip_forward)"
 row 'IPv6 forwarding' "$(sys net.ipv6.conf.all.forwarding)"
@@ -238,6 +404,37 @@ for tool in wg wg-quick awg openvpn ipsec strongswan xray sing-box hysteria nft 
  if has "$tool"; then state=available; else state=not_detected; fi
  row "Tool $tool" "$state"; rec "tool_$tool" "$state"
 done
+# Versions are user-visible program versions, not tunnel/protocol capability proof.
+for program in wg awg openvpn xray sing-box hysteria iperf3; do
+ has "$program" || continue
+ case "$program" in
+  openvpn) ver=$("$program" --version 2>/dev/null | head -1);;
+  *) ver=$("$program" version 2>/dev/null | head -1);;
+ esac
+ if [ -z "$ver" ] || [ "$ver" = unknown ]; then
+  ver=$("$program" --version 2>/dev/null | head -1)
+ fi
+ ver=$(printf '%s' "$ver" | cut -c 1-95)
+ [ -n "$ver" ] || ver=unknown
+ row "Версия $program" "$ver"
+ rec "version_$program" "$ver"
+done
+for module in wireguard amneziawg; do
+ if has modinfo; then
+  ver=$(modinfo -F version "$module" 2>/dev/null | head -1)
+  [ -n "$ver" ] && row "Версия модуля $module" "$ver"
+ fi
+done
+# Probe config flags without changing kernel settings. Unknown when config is unavailable.
+kernel_conf="/boot/config-$(uname -r)"
+if [ -r "$kernel_conf" ]; then
+ for flag in CONFIG_WIREGUARD CONFIG_CRYPTO_CHACHA20 CONFIG_CRYPTO_POLY1305 CONFIG_TUN CONFIG_NF_TABLES CONFIG_NF_CONNTRACK CONFIG_NETFILTER_XT_TARGET_TPROXY CONFIG_XFRM CONFIG_INET_ESP CONFIG_IPV6 CONFIG_TCP_CONG_BBR CONFIG_NET_SCH_CAKE CONFIG_TLS CONFIG_VIRTIO_NET; do
+  setting=$(grep -m1 "^$flag=" "$kernel_conf" | cut -d= -f2)
+  [ -n "$setting" ] || setting=unknown
+  row "$flag" "$setting"
+  rec "config_$flag" "$setting"
+ done
+fi
 if [ -e /proc/self/ns/net ]; then row 'Network namespace' available; fi
 cap_hex=$(awk '/^CapEff:/ {print $2}' /proc/self/status 2>/dev/null)
 if [[ "$cap_hex" =~ ^[[:xdigit:]]+$ ]]; then
@@ -254,17 +451,17 @@ row 'Default qdisc' "$(sys net.core.default_qdisc)"
 headr 04 'CPU / CRYPTO'
 has openssl && row OpenSSL "$(openssl version)"
 for algo in aes-128-gcm aes-256-gcm chacha20-poly1305; do
- if [ "$mode" = full ] && has openssl; then
-  raw=$(openssl speed -elapsed -seconds 2 -bytes 8192 -evp "$algo" -aead 2>/dev/null | tail -1)
+ if profile_heavy && has openssl; then
+  raw=$(openssl speed -elapsed -seconds "$crypto_seconds" -bytes 8192 -evp "$algo" -aead 2>/dev/null | tail -1)
   if [[ "$raw" == *k ]]; then
    speed=$(awk '{printf "%.0f",$NF/1000}' <<< "$raw"); row "$algo" "$speed MB/s"; rec "$algo" "$speed"
   else row "$algo" unavailable; fi
  else row "$algo" 'skipped (--full)'; fi
 done
-if [ "$mode" = full ] && has sysbench; then
+if profile_heavy && has sysbench; then
  cpu_threads=(1); [ "$vcpu" != 1 ] && cpu_threads+=("$vcpu")
  for n in "${cpu_threads[@]}"; do
-  eps=$(sysbench cpu --threads="$n" --time=4 --cpu-max-prime=20000 run 2>/dev/null | awk -F: '/events per second/ {gsub(/^ +/,"",$2);print $2}')
+  eps=$(sysbench cpu --threads="$n" --time="$bench_seconds" --cpu-max-prime=20000 run 2>/dev/null | awk -F: '/events per second/ {gsub(/^ +/,"",$2);print $2}')
   row "Sysbench $n thread(s)" "$eps events/s"; rec "sysbench_$n" "$eps"
  done
 fi
@@ -292,7 +489,7 @@ for family in "${families[@]}"; do
    [[ "$asn" =~ ^[0-9]+$ ]] || asn=unknown
    row "IPv$family ipwho.is country" "$cc"; row "IPv$family ASN" "$asn"
    rec "asn_$family" "$asn"; rec "country_ipwho_$family" "$cc"
-   if [ "$mode" = full ]; then
+   if profile_heavy; then
     rdap=$(curl_probe "-$family" -fsSL --connect-timeout 3 --max-time 8 "https://rdap.org/ip/$addr" 2>/dev/null || true)
     registry=$(printf %s "$rdap" | jq -r '.country // empty' 2>/dev/null)
     network=$(printf %s "$rdap" | jq -r '.name // empty' 2>/dev/null)
@@ -324,7 +521,7 @@ for family in "${families[@]}"; do
       rec "peeringdb_type_$family" "$info_type"
      fi
     fi
-    if [ "$mode" = full ]; then
+    if profile_heavy; then
      # Public, unauthenticated external classifiers: results are source claims, not facts.
      intel=$(curl_probe "-$family" -fsSL --connect-timeout 3 --max-time 8 "https://api.ipapi.is/?q=$addr" 2>/dev/null || true)
      for property in is_datacenter is_vpn is_proxy is_tor is_abuser; do
@@ -381,9 +578,9 @@ if has ping; then
   row "IPv$fam $host" "loss $(test -n "$loss" && echo "$loss" || echo unknown); RTT $(test -n "$avg" && echo "$avg" || echo unknown) ms"
  done
 fi
-if [ "$mode" = full ] && has curl; then
+if profile_heavy && has curl; then
  for fam in "${families[@]}"; do
-  result=$(curl_probe "-$fam" -fsS --max-time 15 -o /dev/null -w '%{http_code} %{speed_download}' 'https://speed.cloudflare.com/__down?bytes=25000000' 2>/dev/null || true)
+  result=$(curl_probe "-$fam" -fsS --max-time 15 -o /dev/null -w '%{http_code} %{speed_download}' 'https://speed.cloudflare.com/__down?bytes=$dl_bytes' 2>/dev/null || true)
   read -r status speed <<< "$result"
   if [ "$status" = 200 ] && [ -n "$speed" ]; then
    mbps=$(awk -v v="$speed" 'BEGIN{printf "%.1f",v*8/1000000}')
@@ -393,7 +590,7 @@ if [ "$mode" = full ] && has curl; then
 if has mktemp && has curl; then
   payload=$(mktemp /var/tmp/vps-audit-upload.XXXXXXXX) || payload=
   if [ -n "$payload" ]; then
-   if dd if=/dev/urandom of="$payload" bs=1M count=10 status=none 2>/dev/null; then
+   if dd if=/dev/urandom of="$payload" bs=1M count="$up_mib" status=none 2>/dev/null; then
     for fam in 4 6; do
      selected "$fam" || continue
      answer=$(curl_probe "-$fam" -sS --connect-timeout 4 --max-time 20 -o /dev/null \
@@ -413,7 +610,7 @@ if has mktemp && has curl; then
  fi
 else row Bandwidth 'skipped (--full)'; fi
 if [ -n "$iperf_target" ]; then
- if [ "$mode" != full ]; then
+ if ! profile_heavy; then
   row iperf3 'пропущен: требуется --full'
  elif ! has iperf3 || ! has jq; then
   row iperf3 'пропущен: необходимы iperf3 и jq'
@@ -451,32 +648,32 @@ if [ -n "$iperf_target" ]; then
   fi
  fi
 fi
-if has curl; then
- row 'ПРОВЕРКА ИНТЕРНЕТ-СВЯЗНОСТИ' 'стандартные HTTP endpoint ОС'
- probe_sites=(
- 'Google connectivity|https://www.google.com/generate_204|204'
- 'Apple captive portal|https://captive.apple.com/hotspot-detect.html|200'
- 'Microsoft NCSI|http://www.msftconnecttest.com/connecttest.txt|200'
- )
- for item in "${probe_sites[@]}"; do
-  name=$(printf %s "$item" | cut -d'|' -f1)
-  url=$(printf %s "$item" | cut -d'|' -f2)
-  expected=$(printf %s "$item" | cut -d'|' -f3)
-  for fam in 4 6; do
-   selected "$fam" || continue
-   result=$(curl_probe "-$fam" -sS -L --connect-timeout 2 --max-time 5 -o /dev/null -w '%{http_code}' "$url" 2>/dev/null || true)
-   verdict=unknown
-   [ "$result" = "$expected" ] && verdict=http_expected
-   row "$name IPv$fam" "HTTP $result; $verdict (без проверки содержания)"
-   rec "connectivity_$fam" "$name:$result:$verdict"
+if has curl && profile_at_least_standard && [ "$services_level" != none ]; then
+  probe_sites=(
+    'Google|https://www.google.com/generate_204|204'
+    'Apple|https://captive.apple.com/hotspot-detect.html|200'
+    'Microsoft|http://www.msftconnecttest.com/connecttest.txt|200'
+  )
+  healthy=0; checked=0
+  for probe in "${probe_sites[@]}"; do
+   IFS='|' read -r name url expected <<< "$probe"
+   for fam in "${families[@]}"; do
+    response=$(curl_probe "-$fam" -sS -L --connect-timeout 2 --max-time 5 -o /dev/null -w '%{http_code}' "$url" 2>/dev/null || true)
+    checked=$((checked+1))
+    outcome=unknown
+    if [ "$response" = "$expected" ]; then
+     outcome=http_expected; healthy=$((healthy+1))
+    fi
+    rec "connectivity_$fam" "$name:$response:$outcome"
+   done
   done
- done
+  row 'Сетевые контрольные точки' "$healthy/$checked HTTP-ответов совпали с ожидаемыми (не доказательство доступа)"
 fi
 headr 07 'IP REPUTATION / SERVICES'
 if [ -n "$proxy" ]; then row Proxy "SOCKS5: target IP family may be selected by proxy"; rec proxy_family "unverified"; fi
 if [ -n "$bind" ]; then row Interface "selected (local routing must support binding)"; fi
 row 'IP risk verdict' 'unknown; do not infer cleanliness from a single source'
-if [ "$mode" = full ] && has getent && selected 4 && [ -z "$proxy" ]; then
+if profile_heavy && has getent && selected 4 && [ -z "$proxy" ]; then
  addr=$(ipcheck 4)
  if valid 4 "$addr"; then
   reverse=$(awk -F. '{print $4"."$3"."$2"."$1}' <<< "$addr")
@@ -491,89 +688,137 @@ if [ "$mode" = full ] && has getent && selected 4 && [ -z "$proxy" ]; then
   done
  fi
 fi
-if has curl; then
- services=(
- 'ChatGPT Web|https://chatgpt.com/'
- 'Google Search|https://www.google.com/search?q=example'
- 'Gemini Web|https://gemini.google.com/app'
- 'YouTube|https://www.youtube.com/'
- 'Claude Web|https://claude.ai/'
- )
- service_timeout=5
- if [ "$mode" = full ]; then
-  service_timeout=7
-  services+=(
-   'OpenAI API|https://api.openai.com/v1/models'
-   'Google Accounts|https://accounts.google.com/'
-   'Gemini API|https://generativelanguage.googleapis.com/v1beta/models'
-   'YouTube Music|https://music.youtube.com/'
-   'YouTube Premium|https://www.youtube.com/premium'
-   'Claude API|https://api.anthropic.com/v1/models'
-  )
+# Region means a country signaled by that service, NEVER by GeoIP or CDN.
+service_timeout=4
+[ "$mode" = standard ] && service_timeout=5
+profile_heavy && service_timeout=7
+[ "$mode" = max ] && service_timeout=9
+region_json(){
+ if has jq; then printf '%s' "$1" | jq -r "$2 // empty" 2>/dev/null | head -1
+ elif has python3; then
+  printf '%s' "$1" | python3 -c 'import json,sys
+try:
+ x=json.load(sys.stdin)
+ for key in sys.argv[1].split("."): x=x[int(key)] if key.isdigit() else x[key]
+ print(x if isinstance(x,str) else "")
+except (ValueError,TypeError,KeyError,IndexError): pass' "$2" 2>/dev/null
  fi
- for service in "${services[@]}"; do
-  name=$(printf %s "$service" | cut -d'|' -f1); url=$(printf %s "$service" | cut -d'|' -f2)
-  for fam in "${families[@]}"; do
-   response=$(curl_probe "-$fam" -L -sS --connect-timeout 3 --max-time "$service_timeout" -o /dev/null -w '%{http_code} %{url_effective}' "$url" 2>/dev/null || true)
-   read -r status finalurl <<< "$response"
-   [[ "$status" =~ ^[1-5][0-9][0-9]$ ]] || status=unavailable
-   if [ "$status" = unavailable ]; then verdict=network_error
-   elif [ "$status" = 401 ] || [ "$status" = 403 ]; then verdict=unknown_auth_or_policy
-   elif [ "$status" = 429 ]; then verdict=unknown_rate_limited
-   else verdict=unknown_http_reachable; fi
-   if [ "$lang" = ru ]; then
-    case "$verdict" in
-      network_error) message='не отвечает / ошибка сети';;
-      unknown_auth_or_policy) message='авторизация, защита или геоблок — не установлено';;
-      unknown_rate_limited) message='ограничение частоты запросов';;
-      *) message='HTTP отвечает; работа сервиса не подтверждена';;
-    esac
-    row "$name IPv$fam" "HTTP $status · $message"
-   else row "$name IPv$fam" "$status / $verdict (not model access)"; fi
-   rec service_http "$name:$fam:$status:$verdict:$finalurl"
-  done
- done
-if [ "$mode" = full ]; then
- row 'ЭКСПЕРИМЕНТАЛЬНЫЕ РЕГИОНАЛЬНЫЕ ПАРСЕРЫ' 'данные сервисов (не CDN; ошибки = unknown)'
- for fam in 4 6; do
-  selected "$fam" || continue
-  google_html=$(curl_probe "-$fam" -fsSL --connect-timeout 3 --max-time 8 --max-filesize 1200000 'https://accounts.google.com/v3/signin/identifier?flowName=GlifSetupAndroid' 2>/dev/null || true)
-  google_region=$(printf '%s' "$google_html" | grep -oE 'name="region"[[:space:]]+value="[A-Z]{2}"' | head -1 | sed -E 's/.*value="([A-Z]{2})"/\1/' || true)
-  [[ "$google_region" =~ ^[A-Z]{2}$ ]] || google_region=unknown
-  row "Google Accounts IPv$fam region" "$google_region (сигнал страницы входа)"
-  rec "region_google_accounts_$fam" "$google_region"
-  chatgpt_init=$(curl_probe "-$fam" -fsSL --connect-timeout 3 --max-time 8 --max-filesize 1200000 'https://ab.chatgpt.com/v1/initialize' 2>/dev/null || true)
-  chatgpt_country=$(printf '%s' "$chatgpt_init" | grep -oE '"derived_fields"[[:space:]]*:[[:space:]]*[{][^}]*"country"[[:space:]]*:[[:space:]]*"[A-Z]{2}"' | head -1 | grep -oE '"country"[[:space:]]*:[[:space:]]*"[A-Z]{2}"' | sed -E 's/.*"([A-Z]{2})"/\1/' || true)
-  [[ "$chatgpt_country" =~ ^[A-Z]{2}$ ]] || chatgpt_country=unknown
-  row "ChatGPT IPv$fam region" "$chatgpt_country (внутренний API, может измениться)"
-  rec "region_chatgpt_$fam" "$chatgpt_country"
-  claude_bootstrap=$(curl_probe "-$fam" -fsSL --connect-timeout 3 --max-time 8 --max-filesize 1200000 'https://claude.ai/api/bootstrap' 2>/dev/null || true)
-  claude_country=$(printf '%s' "$claude_bootstrap" | jq -r '.country // .region.country // empty' 2>/dev/null || true)
-  [[ "$claude_country" =~ ^[A-Z]{2}$ ]] || claude_country=unknown
-  row "Claude IPv$fam region" "$claude_country (bootstrap, без учётных данных)"
-  rec "region_claude_$fam" "$claude_country"
- done
-fi
-for fam in 4 6; do
-  selected "$fam" || continue
-  youtube=$(curl_probe "-$fam" -fsSL --compressed --max-time 9 --max-filesize 1500000 'https://www.youtube.com/' 2>/dev/null || true)
-  gl=$(printf '%s' "$youtube" | grep -oE '"INNERTUBE_CONTEXT_GL"[[:space:]]*:[[:space:]]*"[A-Z]{2}"' | head -1 | sed -E 's/.*"([A-Z]{2})"/\1/' || true)
-  if [[ "$gl" =~ ^[A-Z]{2}$ ]]; then
-   row "YouTube IPv$fam context GL" "$gl (page marker, not account country)"
-   rec "youtube_gl_$fam" "$gl"
-  else
-   row "YouTube IPv$fam context GL" 'unknown'
-   rec "youtube_gl_$fam" unknown
+}
+region_probe(){
+ local svc=$1 family=$2 url= selector= pattern= body= val= headers=()
+ REGION=; REGION_REASON=unknown; REGION_SOURCE=
+ case "$svc" in
+ google) url='https://accounts.google.com/v3/signin/identifier?flowName=GlifSetupAndroid'; pattern='name="region"[[:space:]]+value="([A-Z]{2})"' ;;
+ youtube|youtube_premium) url='https://www.youtube.com/sw.js_data'; pattern='"INNERTUBE_CONTEXT_GL"[[:space:]]*:[[:space:]]*"([A-Z]{2})"' ;;
+ chatgpt) url='https://ab.chatgpt.com/v1/initialize'; pattern='"country"[[:space:]]*:[[:space:]]*"([A-Z]{2})"' ;;
+ claude) url='https://claude.ai/api/bootstrap'; selector='.country // .region.country' ;;
+ gemini) url='https://gemini.google.com/app'; REGION_REASON=unsupported_public_region_marker ;;
+ netflix) url='https://api.fast.com/netflix/speedtest/v2?https=true&urlCount=1'; selector='.client.location.country' ;;
+ disney) url='https://www.disneyplus.com/'; REGION_REASON=unsupported_public_region_marker ;;
+ spotify) url='https://spclient.wg.spotify.com/signup/public/v1/account/?validate=1'; selector='.country' ;;
+ twitch) url='https://www.twitch.tv/'; pattern='"countryCode"[[:space:]]*:[[:space:]]*"([A-Z]{2})"' ;;
+ reddit) url='https://www.reddit.com/api/v1/not-found'; pattern='country code:[[:space:]]*([A-Z]{2})' ;;
+ tiktok) url='https://www.tiktok.com/api/v1/web-cookie-privacy/config?appId=1988'; selector='.body.appProps.region' ;;
+ apple) url='https://gspe1-ssl.ls.apple.com/pep/gcc' ;;
+ steam) url='https://store.steampowered.com/'; pattern='steamCountry=([A-Z]{2})'; headers=(-i) ;;
+ microsoft) url='https://login.live.com/'; pattern='"sRequestCountry"[[:space:]]*:[[:space:]]*"([A-Z]{2})"' ;;
+ jetbrains) url='https://data.services.jetbrains.com/geo'; selector='.code' ;;
+ ookla) url='https://www.speedtest.net/api/js/config-sdk'; selector='.location.countryCode' ;;
+ playstation) url='https://www.playstation.com/'; pattern='[Cc]ookie:[[:space:]]*country=([A-Z]{2})'; headers=(-i) ;;
+ primevideo) url='https://www.primevideo.com/'; REGION_REASON=unsupported_public_region_marker ;;
+ hulu) url='https://www.hulu.com/'; REGION_REASON=unsupported_public_region_marker ;;
+ max) url='https://www.max.com/'; REGION_REASON=unsupported_public_region_marker ;;
+ google_search) url='https://www.google.com/search?q=example'; REGION_REASON=unsupported_public_region_marker ;;
+ amazon) url='https://www.amazon.com/'; REGION_REASON=unsupported_public_region_marker ;;
+ grok) url='https://grok.com/'; REGION_REASON=unsupported_public_region_marker ;;
+ qwen) url='https://chat.qwen.ai/'; REGION_REASON=unsupported_public_region_marker ;;
+ esac
+ REGION_SOURCE=$url
+ if [ "$REGION_REASON" = unsupported_public_region_marker ]; then return 0; fi
+ body=$(curl_probe "-$family" -sS -L --compressed --connect-timeout 2 --max-time "$service_timeout" --max-filesize 900000 "${headers[@]}" "$url" 2>/dev/null || true)
+ if [ -n "$selector" ]; then REGION=$(region_json "$body" "$selector"); fi
+ if [ -z "$REGION" ] && [ -n "$pattern" ] && [[ "$body" =~ $pattern ]]; then REGION=${BASH_REMATCH[1]}; fi
+ if [ "$svc" = apple ]; then val=$(printf '%s' "$body" | tr -d '\r\n '); [[ "$val" =~ ^[A-Z]{2}$ ]] && REGION=$val; fi
+ if [[ "$REGION" =~ ^[A-Z]{2}$ ]]; then REGION_REASON=service_marker
+ elif [ -z "$body" ]; then REGION_REASON=network_or_auth
+ else REGION_REASON=marker_unavailable; fi
+}
+region_label(){
+ case "$1" in
+ google) echo 'Google Accounts';; youtube) echo YouTube;; youtube_premium) echo 'YouTube Premium';;
+ chatgpt) echo ChatGPT;; claude) echo Claude;; gemini) echo Gemini;;
+ netflix) echo Netflix;; disney) echo Disney+;; spotify) echo Spotify;;
+ twitch) echo Twitch;; reddit) echo Reddit;; tiktok) echo TikTok;;
+ apple) echo Apple;; steam) echo Steam;; microsoft) echo Microsoft;;
+ jetbrains) echo JetBrains;; ookla) echo 'Ookla / Speedtest';; playstation) echo PlayStation;;
+ primevideo) echo 'Prime Video';; hulu) echo Hulu;; max) echo 'HBO Max';;
+ google_search) echo 'Google Search';; amazon) echo Amazon;; grok) echo Grok;; qwen) echo Qwen;;
+ esac
+}
+service_cell(){
+ local value=$1 padded
+ if [[ "$value" =~ ^[A-Z]{2}$ ]]; then
+  printf -v padded '%-9s' "✓ $value"
+  printf '%s%s%s' "$GN" "$padded" "$R"
+ else
+  printf -v padded '%-9s' '—'
+  printf '%s%s%s' "$YL" "$padded" "$R"
+ fi
+}
+if [ "$services_level" != none ] && has curl; then
+ catalog='google youtube chatgpt claude gemini'
+ if [ "$services_level" = popular ] || [ "$services_level" = all ]; then
+  catalog="$catalog netflix disney spotify twitch reddit tiktok apple steam microsoft jetbrains ookla playstation"
+ fi
+ if [ "$services_level" = all ]; then
+  catalog="$catalog primevideo hulu max youtube_premium google_search amazon grok qwen"
+ fi
+ if [ -n "$proxy" ]; then
+  row 'SOCKS5h' 'Семейство выходного IP определяется прокси; IPv4/IPv6 в таблице не подтверждены'
+ fi
+ printf '  %s%-22s │ %-9s │ %-9s%s\n' "$CY" "$( [ "$lang" = ru ] && echo 'Сервис' || echo 'Service' )" IPv4 IPv6 "$R"
+ printf '  %s%s%s\n' "$DM" '───────────────────────┼───────────┼───────────' "$R"
+ for svc in $catalog; do
+  r4='—';r6='—'
+  region_dir=$(mktemp -d) || region_dir=
+  if [ -n "$region_dir" ]; then
+   # Only two parallel requests, one per IP family. No unbounded background jobs.
+   for fam in "${families[@]}"; do
+    (
+     region_probe "$svc" "$fam"
+     printf '%s|%s|%s\n' "${REGION:-unknown}" "$REGION_REASON" "$REGION_SOURCE" > "$region_dir/$fam"
+    ) &
+   done
+   wait
   fi
-  trace=$(curl_probe "-$fam" -fsSL --max-time 7 "https://claude.ai/cdn-cgi/trace" 2>/dev/null || true)
-  edge_loc=$(printf '%s' "$trace" | awk -F= '/^loc=/{print $2;exit}')
-  edge_colo=$(printf '%s' "$trace" | awk -F= '/^colo=/{print $2;exit}')
-  [ -n "$edge_loc" ] || edge_loc=unknown
-  [ -n "$edge_colo" ] || edge_colo=unknown
-  row "Claude IPv$fam CF trace" "loc=$edge_loc; colo=$edge_colo (edge only)"
-  rec "cf_trace_$fam" "$edge_loc:$edge_colo"
+  for fam in "${families[@]}"; do
+   if [ -n "$region_dir" ] && [ -r "$region_dir/$fam" ]; then
+    IFS='|' read -r country reason source < "$region_dir/$fam"
+   else
+    region_probe "$svc" "$fam"
+    country=${REGION:-unknown}
+    reason=$REGION_REASON; source=$REGION_SOURCE
+   fi
+   [ -n "$country" ] || country=unknown
+   if [ "$fam" = 4 ]; then r4=$country; else r6=$country; fi
+   rec service_region "$svc|$fam|$country|$reason|$source"
+  done
+  [ -z "$region_dir" ] || rm -rf -- "$region_dir"
+  [ "$r4" = unknown ] && r4='—'
+  [ "$r6" = unknown ] && r6='—'
+  if ((UI_COLS<60)); then
+   printf '  %s  IPv4:%s  IPv6:%s\n' "$(region_label "$svc")" "$r4" "$r6"
+  else
+   printf '  %-22s │ %s │ %s\n' "$(region_label "$svc")" "$(service_cell "$r4")" "$(service_cell "$r6")"
+  fi
  done
-else row 'Service checks' 'skipped (--full)'; fi
+ printf '  %s%s%s\n' "$DM" '───────────────────────┴───────────┴───────────' "$R"
+ row 'Методика' "$( [ "$lang" = ru ] && echo 'Страна из ответа сервиса; отсутствие не означает блокировку.' || echo 'Service-provided country only; missing does not prove a block.' )"
+elif [ "$services_level" = none ]; then
+ row 'Сервисы' 'отключены / disabled'
+else
+ row 'Сервисы' 'curl is not installed'
+fi
 headr 08 'ATTENTION / BROWSER'
 if [ "$browser" = 1 ]; then
  if ! has python3 || ! python3 -c 'import playwright.sync_api' >/dev/null 2>&1; then
@@ -689,9 +934,9 @@ row 'IPv4 / IPv6 (выход)' "$ip4_status / $ip6_status"
 row 'WireGuard / AmneziaWG' "$wg_status / $awg_status (модуль ≠ рабочий туннель)"
 fw4=$(sys net.ipv4.ip_forward); fw6=$(sys net.ipv6.conf.all.forwarding)
 row 'VPN маршрутизация 4/6' "$fw4 / $fw6 (0 = отключена)"
-checks_count=$(awk -F '\t' '$1=="service_http"{n++} END{print n+0}' "$tmp")
-unknown_services=$(awk -F '\t' '$1=="service_http" && $2 ~ /unknown|network_error/{n++} END{print n+0}' "$tmp")
-row 'HTTP проверок сервисов' "$checks_count; неопределённых: $unknown_services"
+checks_count=$(awk -F '\t' '$1=="service_region"{n++} END{print n+0}' "$tmp")
+unknown_services=$(awk -F '\t' '$1=="service_region" && $2 ~ /[|]unknown[|]/{n++} END{print n+0}' "$tmp")
+row 'Региональные проверки' "$checks_count; без страны: $unknown_services"
 dnsbl_count=$(awk -F '\t' '$1 ~ /^dnsbl_/{n++} END{print n+0}' "$tmp")
 row 'Ответов DNSBL' "$dnsbl_count (нет ответа ≠ чистый IP)"
 if [ "$awg_status" = 'not detected' ]; then
@@ -742,7 +987,7 @@ def source_for(k):
  if k=='disk': return 'fio'
  return 'local system'
 def classify(k,v):
- if k=='service_http': return 'unknown'
+ if k=='service_http' or k=='service_region': return 'unknown'
  if v in ('unavailable','unknown','not detected',''): return 'unknown'
  if v.startswith('skipped'): return 'skipped'
  if v.startswith('failed_or_unknown') or v.endswith(':failed_or_unknown'): return 'unknown'
@@ -760,6 +1005,22 @@ with open(sys.argv[1]) as f:
    data[k].append(v)
   else: data[k]=v
   check={'id':k,'status':classify(k,v),'value':v or None,'source':source_for(k),'checked_at_utc':checked,'reason':None}
+  if k=='service_region':
+   parts=v.split('|',4)
+   if len(parts)==5:
+    svc,family,country,reason,url=parts
+    known=(len(country)==2 and country.isalpha() and country.isupper())
+    check.update({
+      'service':svc,
+      'family':'IPv'+family,
+      'country':country if known else None,
+      'source':url,
+      'reason':None if known else reason,
+      'status':'available' if known else 'unknown',
+      'evidence':'Service-owned country marker; not GeoIP or model access',
+      'method':'GET',
+      'parser_version':'service-region-v1'
+    })
   if k=='service_http':
    parts=v.split(':',4)
    if len(parts)==5:
@@ -777,7 +1038,7 @@ with open(sys.argv[1]) as f:
   checks.append(check)
 obj={
  'schema_version':2,
- 'tool':{'name':'VPS Audit','version':'0.3.0'},
+ 'tool':{'name':'VPS Audit','version':'0.4.0'},
  'generated_at_utc':datetime.now(timezone.utc).isoformat(),
  'profile':sys.argv[3],
  'results':data,
@@ -786,6 +1047,8 @@ obj={
   'checks_total':len(checks),
   'checks_by_status':{status:sum(c['status']==status for c in checks) for status in sorted(set(c['status'] for c in checks))},
   'service_http_checks':sum(c['id']=='service_http' for c in checks),
+  'service_region_checks':sum(c['id']=='service_region' for c in checks),
+  'service_regions_identified':sum(c['id']=='service_region' and c.get('country') is not None for c in checks),
   'model_access_verified':False,
   'global_quality_score':None
  },

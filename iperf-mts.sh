@@ -30,7 +30,8 @@ import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 
-VERSION = "2.2.0"
+VERSION = "2.3.0"
+LANGUAGE = "ru"
 PROFILES = {"quick":"Быстрый", "standard":"Обычный", "full":"Полный", "max":"Максимальный"}
 PROFILE_COLORS = {"quick":"32","standard":"36","full":"35","max":"33"}
 SERVERS = [
@@ -66,6 +67,78 @@ COLOR = False
 WIDTH = 79
 LIVE = False
 
+UI_EN={
+ "ИТОГОВАЯ СВОДКА":"FINAL SUMMARY",
+ "TCP / РАЗДЕЛЬНЫЕ НАПРАВЛЕНИЯ":"TCP / SEPARATE DIRECTIONS",
+ "TCP / ДУПЛЕКС":"TCP / BIDIRECTIONAL",
+ "TCP / СТАТИСТИКА ПО РЕГИОНАМ":"TCP / REGIONAL STATISTICS",
+ "ОШИБКИ И НЕДОСТУПНЫЕ УЗЛЫ":"ERRORS / UNREACHABLE NODES",
+ "КАЧЕСТВО И ОБЪЁМ":"QUALITY / DATA VOLUME",
+ "СЕТЕВАЯ ДОСТУПНОСТЬ":"NETWORK REACHABILITY",
+ "ИЗМЕРЕНИЯ":"MEASUREMENTS",
+ "ПРОВЕРКА ПОРТА":"PORT CHECK",
+ "ИТОГ":"SUMMARY",
+ "ПОДГОТОВКА":"SETUP",
+ "Регионы":"Regions","Город":"City","Код":"Code","Узел":"Server",
+ "Статус":"Status","Причина":"Reason","Адрес / DNS":"Address / DNS",
+ "Всего замеров":"Total tests","Успешно":"Successful",
+ "Заняты после повторов":"Busy after retries",
+ "↑ Мбит/с":"↑ Mbps","↓ Мбит/с":"↓ Mbps","Мбит/с":"Mbps",
+ "Повт. ↑":"Retransmits ↑","Повт. ↓":"Retransmits ↓",
+ "Тест":"Test","Пот.":"Streams","Регионы":"Regions",
+ "Лучший регион":"Best region","Мин.":"Min.","Макс.":"Max.",
+ "Медиана":"Median","Джиттер, мс":"Jitter (ms)","RTT, мс":"RTT (ms)",
+ "Полезные данные ↑":"Payload uploaded ↑","Полезные данные ↓":"Payload downloaded ↓",
+ "Чистое время":"Test runtime","После измерений":"After tests",
+ "Режим":"Profile","Количество замеров":"Measurements",
+ "Повторы BUSY":"Busy retries","Попытки":"Attempts","Потери":"Loss",
+ "Отдача":"Upload","Приём":"Download","Дуплекс":"Duplex",
+ "Доступность":"Connectivity","Быстрый":"Quick","Обычный":"Standard",
+ "Полный":"Full","Максимальный":"Maximum",
+ "Время":"Duration","Параметр":"Parameter","Значение":"Value",
+ "Полезные данные ↑":"Payload uploaded ↑","Полезные данные ↓":"Payload downloaded ↓",
+ "Повторные попытки":"Retries","TCP-повторы":"TCP retransmissions",
+ "Готово":"OK","Занят":"Busy","Ошибка":"Error","Таймаут":"Timeout",
+ "Нет DNS":"No DNS","Нет маршрута":"No route","Отказ":"Refused",
+ "Отменён":"Cancelled","Не поддерж.":"Unsupported",
+ "01 / ГЕОГРАФИЯ":"01 / GEOGRAPHY",
+ "02 / СЕМЕЙСТВО IP":"02 / IP FAMILY",
+ "03 / УРОВЕНЬ ТЕСТИРОВАНИЯ":"03 / TEST PROFILE",
+ "04 / НАСТРОЙКИ НАГРУЗКИ":"04 / LOAD SETTINGS",
+ "05 / ГОТОВО К ЗАПУСКУ":"05 / READY TO START",
+ "НАПРАВЛЕНИЯ TCP":"TCP DIRECTIONS",
+ "ДИАГНОСТИКА И ОТЧЁТ":"DIAGNOSTICS / REPORT",
+ "НАСТРОЙКИ TCP":"TCP SETTINGS",
+ "Выбор":"Select","Автоматически":"Automatic",
+ "Москва":"Moscow","Москва и Реутов":"Moscow and Reutov",
+ "Все регионы":"All regions","Выбрать вручную":"Choose manually",
+ "Только отдача":"Upload only","Только приём":"Download only",
+ "Только дуплекс":"Duplex only","Доступность без нагрузки":"Connectivity without load",
+ "Свои параметры":"Custom settings"
+}
+UI_EN_PARTS=[
+ ("Санкт-Петербург","Saint Petersburg"),("Петропавловск-Камчатский","Petropavlovsk-Kamchatsky"),
+ ("Южно-Сахалинск","Yuzhno-Sakhalinsk"),("Новосибирск","Novosibirsk"),
+ ("Владивосток","Vladivostok"),("Краснодар","Krasnodar"),("Казань","Kazan"),
+ ("Тюмень","Tyumen"),("Якутск","Yakutsk"),("Иркутск","Irkutsk"),("Вологда","Vologda"),
+ ("Ярославль","Yaroslavl"),("Реутов","Reutov"),("Москва","Moscow"),
+ ("Быстрый","Quick"),("Обычный","Standard"),("Полный","Full"),
+ ("Максимальный","Maximum"),("Доступность","Connectivity"),
+ ("Без нагрузки","No load"),("Сервер","Server"),("Узлы","Nodes"),
+ ("Узлов","Nodes"),("Регионы","Regions"),("Занят","Busy"),
+ ("Только","Only"),("Проверка","Check"),("Выбор","Select"),
+ ("Отмена","Cancel"),("Назад","Back"),("Нагрузка","Load"),
+ ("нет данных","no data"),("Нет маршрута","No route"),
+ ("Повторы","Retries"),("Потери","Loss"),("Готово","Ready")
+]
+def tr(value):
+    v=str(value)
+    if LANGUAGE!="en": return v
+    if v in UI_EN: return UI_EN[v]
+    for ru,en in UI_EN_PARTS:
+        v=v.replace(ru,en)
+    return v
+
 def paint(s, code):
     return "\033[" + code + "m" + s + "\033[0m" if COLOR else s
 
@@ -100,11 +173,11 @@ def line(width=None):
 
 def section(title):
     print()
-    print(paint(title, "1;36"))
+    print(paint("  ━━  "+tr(title), "1;36"))
     line()
 
 def status_cell(status):
-    return (ST.get(status, status) if status else "—", PALETTE.get(status, "90"))
+    return (tr(ST.get(status, status)) if status else "—", PALETTE.get(status, "90"))
 
 def status_text(status):
     return paint(*status_cell(status))
@@ -112,7 +185,8 @@ def status_text(status):
 class Table:
     """Fixed columns with terminal-width-aware wrapping; ANSI applied after padding."""
     def __init__(self, headers, ideal, minimum, right=(), width=None):
-        self.headers = headers
+        self.headers = [tr(x) for x in headers]
+        headers = self.headers
         self.widths = list(ideal)
         self.right = set(right)
         self.limit = WIDTH if width is None else width
@@ -139,7 +213,7 @@ class Table:
             self.rule()
 
     def render(self, cells):
-        values = [c if isinstance(c,tuple) else (str(c),"") for c in cells]
+        values = [(tr(c[0]),c[1]) if isinstance(c,tuple) else (tr(c),"") for c in cells]
         if len(values) != len(self.headers):
             raise ValueError("Неверное количество столбцов")
         if self.vertical:
@@ -176,6 +250,7 @@ class Table:
         self.rule("└","┴","┘")
 
 def short_note(text, color=""):
+    text=tr(text)
     for chunk in textwrap.wrap(text, width=max(10,WIDTH-2), break_long_words=True, break_on_hyphens=False) or [""]:
         print("  "+(paint(chunk,color) if color else chunk), flush=True)
 
@@ -260,6 +335,7 @@ def parse_args(argv):
     ]:
         profiles.add_argument(flag, dest="profile", action="store_const", const=profile, help=help_text)
     p.set_defaults(profile="standard")
+    p.add_argument("--lang", choices=("auto","ru","en"), default="auto", help="interface language: auto/ru/en")
     p.add_argument("--interactive", action="store_true", help="открыть меню")
     p.add_argument("--non-interactive", action="store_true", help="без меню, даже без других параметров")
     p.add_argument("--udp", action="store_true", help="добавить UDP (один поток; при --bidir отдельно отдача/приём)")
@@ -412,12 +488,12 @@ class Menu:
             except (OSError,ValueError,AttributeError,ImportError):
                 self.keys = False
     def heading(self,title,detail=""):
-        print("\n"+paint(title,"1;36"),flush=True)
+        print("\n"+paint(tr(title),"1;36"),flush=True)
         if detail:
             short_note(detail,"90")
     def ask(self,prompt,default,validate=lambda x: True):
         while True:
-            print("  "+paint(prompt,"1")+" "+paint(f"[{default}]","36")+": ",end="",flush=True)
+            print("  "+paint(tr(prompt),"1")+" "+paint(f"[{default}]","36")+": ",end="",flush=True)
             answer=self.terminal.readline()
             if not answer:
                 raise KeyboardInterrupt
@@ -440,6 +516,7 @@ class Menu:
         width=max(10,min(88,WIDTH-8))
         for i,option in enumerate(options,1):
             label,detail,color=option
+            label,detail=tr(label),tr(detail)
             selected=i==active
             marker=paint("›","1;36") if selected else " "
             key=paint(f"{i:>2}.","1;36" if selected else "90")
@@ -1230,11 +1307,11 @@ def key_value_table(items):
     t = Table(["Параметр","Значение"],[27,min(78,max(20,WIDTH-30))],[14,12])
     t.start()
     for key,value in items:
-        t.row([key,value])
+        t.row([tr(key),tr(value)])
     t.finish()
 
 def title_banner():
-    title = f"МТС  /  iPerf3  •  v{VERSION}"
+    title = f"MTS  /  iPerf3  •  v{VERSION}" if LANGUAGE=="en" else f"МТС  /  iPerf3  •  v{VERSION}"
     print(paint("  "+title,"1;36"),flush=True)
     print(paint("  "+"━"*max(1,min(60,WIDTH-4)),"36"),flush=True)
 
@@ -1276,9 +1353,11 @@ def save(out, rows, endpoints, elapsed, a):
 
 
 def main(argv):
-    global COLOR, WIDTH, LIVE
+    global COLOR, WIDTH, LIVE, LANGUAGE
     started = time.monotonic()
     a = parse_args(argv)
+    term_locale = (os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or "C").lower()
+    LANGUAGE = ("ru" if term_locale.startswith("ru") else "en") if a.lang=="auto" else a.lang
     WIDTH = min(112,max(25,shutil.get_terminal_size((80,24)).columns-1))
     COLOR = not a.no_color and (a.color=="always" or (a.color=="auto" and sys.stdout.isatty() and "NO_COLOR" not in os.environ and os.environ.get("TERM")!="dumb"))
     net=None

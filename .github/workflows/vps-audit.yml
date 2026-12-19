@@ -17,3 +17,5 @@ jobs:
         run: bash -n vps/vps-audit.sh
       - name: Offline functional tests
         run: bash vps/tests/test-vps-audit.sh
+      - name: VPS interactive TTY wizard
+        run: python3 vps/tests/test-tty.py

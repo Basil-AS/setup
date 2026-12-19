@@ -140,6 +140,9 @@ class TestMTS(unittest.TestCase):
             pid,fd=pty.fork()
             if pid==0:
                 os.environ["TERM"]="xterm-256color"
+                os.environ["LANG"]="ru_RU.UTF-8"
+                os.environ.pop("LC_ALL",None)
+                os.environ.pop("LC_MESSAGES",None)
                 os.environ.pop("NO_COLOR",None)
                 os.environ["PATH"]=d+os.pathsep+os.environ.get("PATH","")
                 fcntl.ioctl(0,termios.TIOCSWINSZ,struct.pack("HHHH",45,112,0,0))
@@ -293,7 +296,7 @@ class TestMTS(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()) as capture:
             with patch.object(mts.shutil,"which",return_value="/mock/iperf3"), patch.object(mts,"resolve",return_value=("OK",["127.0.0.1"])), patch.object(mts,"ping",return_value=(2,0)), patch.object(mts,"output_of") as proc:
                 proc.side_effect=lambda cmd,timeout: types.SimpleNamespace(stdout="iperf 3.test" if "--version" in cmd else data({"sum_sent":summary(100e6,10),"sum_received":summary(90e6),"sum_sent_bidir_reverse":summary(90e6,12),"sum_received_bidir_reverse":summary(80e6)}),stderr="",returncode=0)
-                self.assertEqual(mts.main(["-4","--out",d]),0)
+                self.assertEqual(mts.main(["-4","--out",d,"--lang","ru"]),0)
             folder=next(Path(d).iterdir())
             with (folder/"summary.csv").open(encoding="utf-8") as file:
                 results=list(csv.DictReader(file))
@@ -339,7 +342,7 @@ class TestMTS(unittest.TestCase):
             return types.SimpleNamespace(stdout=data(end),stderr="",returncode=0)
         for cols in (48,60,80,120):
             with self.subTest(cols=cols), contextlib.redirect_stdout(io.StringIO()) as capture, patch.dict(os.environ,{"COLUMNS":str(cols)}), patch.object(mts.shutil,"which",return_value="/mock/tool"), patch.object(mts,"resolve",side_effect=lambda host,fam:("OK",["192.0.2.1" if fam==4 else "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff"])), patch.object(mts,"ping",return_value=(None,100)), patch.object(mts,"output_of",side_effect=proc):
-                self.assertEqual(mts.main(["--full","--both","--server","msk","--server","pk"]),0)
+                self.assertEqual(mts.main(["--full","--both","--server","msk","--server","pk","--lang","ru"]),0)
             lines=capture.getvalue().splitlines()
             too_long=[l for l in lines if mts.visible_width(l)>max(25,min(112,cols-1))]
             self.assertFalse(too_long,too_long)
