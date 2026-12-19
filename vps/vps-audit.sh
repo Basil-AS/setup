@@ -25,15 +25,15 @@ while [ "$#" -gt 0 ]; do
  echo '--ipv4 / --ipv6: проверять одно семейство; --lang=en: English.\n--iperf=HOST:PORT (только --full): TCP и UDP по указанному серверу.'
  echo 'Пример: curl -fsSL <REVIEWED_SCRIPT_URL> | bash -s -- --full'
  exit 0;;
- *) echo "Unknown argument: $x" >&2; exit 2;;
+ *) echo "Неизвестный параметр: $x" >&2; exit 2;;
  esac
 done
 if [ -n "$proxy" ] && [[ "$proxy" != socks5h://* && "$proxy" != socks5://* ]]; then
- echo "Only SOCKS5 URLs are supported" >&2; exit 2
+ echo "Поддерживаются только адреса SOCKS5" >&2; exit 2
 fi
-if [[ "$proxy" == *"@"* ]]; then echo "Do not pass proxy credentials in CLI arguments" >&2; exit 2; fi
+if [[ "$proxy" == *"@"* ]]; then echo "Не передавайте логин и пароль прокси в аргументах CLI" >&2; exit 2; fi
 if [ "$json" = "-" ] && ! command -v python3 >/dev/null 2>&1; then
- echo "--json needs python3" >&2; exit 3
+ echo "Для --json нужен Python 3" >&2; exit 3
 fi
 if [ "$json" = "-" ]; then exec 3>&1; exec 1>&2; fi
 families=(4 6); [ -n "$family_filter" ] && families=("$family_filter")
@@ -689,8 +689,8 @@ row 'Ограничение оценки' 'HTTP 200/403 не доказывае�
 row 'Нагрузочные тесты' 'результаты зависят от хостера, квот и соседей VPS'
 
 if [ -n "$json" ]; then
- if [ "$json" != "-" ] && { [ -e "$json" ] || [ -L "$json" ]; }; then echo "Refusing to overwrite: $json" >&2; exit 1; fi
- if ! has python3; then echo 'JSON export requires python3' >&2; exit 3; fi
+ if [ "$json" != "-" ] && { [ -e "$json" ] || [ -L "$json" ]; }; then echo "Файл уже существует, перезапись запрещена: $json" >&2; exit 1; fi
+ if ! has python3; then echo 'Для экспорта JSON нужен Python 3' >&2; exit 3; fi
  python3 - "$tmp" "$json" "$mode" <<'PY' 1> >(if [ "$json" = "-" ]; then cat >&3; else cat; fi)
 import os,sys,json,re
 from datetime import datetime,timezone
