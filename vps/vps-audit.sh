@@ -575,89 +575,101 @@ if profile_heavy && has getent && selected 4 && [ -z "$proxy" ]; then
   done
  fi
 fi
-if has curl; then
- services=(
- 'ChatGPT Web|https://chatgpt.com/'
- 'Google Search|https://www.google.com/search?q=example'
- 'Gemini Web|https://gemini.google.com/app'
- 'YouTube|https://www.youtube.com/'
- 'Claude Web|https://claude.ai/'
- )
- service_timeout=5
- if profile_heavy; then
-  service_timeout=7
-  services+=(
-   'OpenAI API|https://api.openai.com/v1/models'
-   'Google Accounts|https://accounts.google.com/'
-   'Gemini API|https://generativelanguage.googleapis.com/v1beta/models'
-   'YouTube Music|https://music.youtube.com/'
-   'YouTube Premium|https://www.youtube.com/premium'
-   'Claude API|https://api.anthropic.com/v1/models'
-  )
+# Region means a country signaled by that service, NEVER by GeoIP or CDN.
+service_timeout=4
+[ "$mode" = standard ] && service_timeout=5
+profile_heavy && service_timeout=7
+[ "$mode" = max ] && service_timeout=9
+region_json(){
+ if has jq; then printf '%s' "$1" | jq -r "$2 // empty" 2>/dev/null | head -1
+ elif has python3; then
+  printf '%s' "$1" | python3 -c 'import json,sys
+try:
+ x=json.load(sys.stdin)
+ for key in sys.argv[1].split("."): x=x[int(key)] if key.isdigit() else x[key]
+ print(x if isinstance(x,str) else "")
+except (ValueError,TypeError,KeyError,IndexError): pass' "$2" 2>/dev/null
  fi
- for service in "${services[@]}"; do
-  name=$(printf %s "$service" | cut -d'|' -f1); url=$(printf %s "$service" | cut -d'|' -f2)
+}
+region_probe(){
+ local svc=$1 family=$2 url= selector= pattern= body= val= headers=()
+ REGION=; REGION_REASON=unknown; REGION_SOURCE=
+ case "$svc" in
+ google) url='https://accounts.google.com/v3/signin/identifier?flowName=GlifSetupAndroid'; pattern='name="region"[[:space:]]+value="([A-Z]{2})"' ;;
+ youtube|youtube_premium) url='https://www.youtube.com/sw.js_data'; pattern='"INNERTUBE_CONTEXT_GL"[[:space:]]*:[[:space:]]*"([A-Z]{2})"' ;;
+ chatgpt) url='https://ab.chatgpt.com/v1/initialize'; pattern='"country"[[:space:]]*:[[:space:]]*"([A-Z]{2})"' ;;
+ claude) url='https://claude.ai/api/bootstrap'; selector='.country // .region.country' ;;
+ gemini) url='https://gemini.google.com/app'; pattern='"countryCode"[[:space:]]*:[[:space:]]*"([A-Z]{2})"' ;;
+ netflix) url='https://api.fast.com/netflix/speedtest/v2?https=true&urlCount=1'; selector='.client.location.country' ;;
+ disney) url='https://www.disneyplus.com/'; pattern='"countryCode"[[:space:]]*:[[:space:]]*"([A-Z]{2})"' ;;
+ spotify) url='https://spclient.wg.spotify.com/signup/public/v1/account/?validate=1'; selector='.country' ;;
+ twitch) url='https://www.twitch.tv/'; pattern='"countryCode"[[:space:]]*:[[:space:]]*"([A-Z]{2})"' ;;
+ reddit) url='https://www.reddit.com/api/v1/not-found'; pattern='country code:[[:space:]]*([A-Z]{2})' ;;
+ tiktok) url='https://www.tiktok.com/api/v1/web-cookie-privacy/config?appId=1988'; selector='.body.appProps.region' ;;
+ apple) url='https://gspe1-ssl.ls.apple.com/pep/gcc' ;;
+ steam) url='https://store.steampowered.com/'; pattern='steamCountry=([A-Z]{2})'; headers=(-i) ;;
+ microsoft) url='https://login.live.com/'; pattern='"sRequestCountry"[[:space:]]*:[[:space:]]*"([A-Z]{2})"' ;;
+ jetbrains) url='https://data.services.jetbrains.com/geo'; selector='.code' ;;
+ ookla) url='https://www.speedtest.net/api/js/config-sdk'; selector='.location.countryCode' ;;
+ playstation) url='https://www.playstation.com/'; pattern='[Cc]ookie:[[:space:]]*country=([A-Z]{2})'; headers=(-i) ;;
+ primevideo) url='https://www.primevideo.com/'; pattern='"countryCode"[[:space:]]*:[[:space:]]*"([A-Z]{2})"' ;;
+ hulu) url='https://www.hulu.com/'; pattern='"country"[[:space:]]*:[[:space:]]*"([A-Z]{2})"' ;;
+ max) url='https://www.max.com/'; pattern='"countryCode"[[:space:]]*:[[:space:]]*"([A-Z]{2})"' ;;
+ google_search) url='https://www.google.com/search?q=example'; pattern='"countryCode"[[:space:]]*:[[:space:]]*"([A-Z]{2})"' ;;
+ amazon) url='https://www.amazon.com/'; pattern='"countryCode"[[:space:]]*:[[:space:]]*"([A-Z]{2})"' ;;
+ grok) url='https://grok.com/'; pattern='"countryCode"[[:space:]]*:[[:space:]]*"([A-Z]{2})"' ;;
+ qwen) url='https://chat.qwen.ai/'; pattern='"countryCode"[[:space:]]*:[[:space:]]*"([A-Z]{2})"' ;;
+ esac
+ REGION_SOURCE=$url
+ body=$(curl_probe "-$family" -sS -L --compressed --connect-timeout 2 --max-time "$service_timeout" --max-filesize 900000 "${headers[@]}" "$url" 2>/dev/null || true)
+ if [ -n "$selector" ]; then REGION=$(region_json "$body" "$selector"); fi
+ if [ -z "$REGION" ] && [ -n "$pattern" ] && [[ "$body" =~ $pattern ]]; then REGION=${BASH_REMATCH[1]}; fi
+ if [ "$svc" = apple ]; then val=$(printf '%s' "$body" | tr -d '\r\n '); [[ "$val" =~ ^[A-Z]{2}$ ]] && REGION=$val; fi
+ if [[ "$REGION" =~ ^[A-Z]{2}$ ]]; then REGION_REASON=service_marker
+ elif [ -z "$body" ]; then REGION_REASON=network_or_auth
+ else REGION_REASON=marker_unavailable; fi
+}
+region_label(){
+ case "$1" in
+ google) echo 'Google Accounts';; youtube) echo YouTube;; youtube_premium) echo 'YouTube Premium';;
+ chatgpt) echo ChatGPT;; claude) echo Claude;; gemini) echo Gemini;;
+ netflix) echo Netflix;; disney) echo Disney+;; spotify) echo Spotify;;
+ twitch) echo Twitch;; reddit) echo Reddit;; tiktok) echo TikTok;;
+ apple) echo Apple;; steam) echo Steam;; microsoft) echo Microsoft;;
+ jetbrains) echo JetBrains;; ookla) echo 'Ookla / Speedtest';; playstation) echo PlayStation;;
+ primevideo) echo 'Prime Video';; hulu) echo Hulu;; max) echo 'HBO Max';;
+ google_search) echo 'Google Search';; amazon) echo Amazon;; grok) echo Grok;; qwen) echo Qwen;;
+ esac
+}
+if [ "$services_level" != none ] && has curl; then
+ catalog='google youtube chatgpt claude gemini'
+ if [ "$services_level" = popular ] || [ "$services_level" = all ]; then
+  catalog="$catalog netflix disney spotify twitch reddit tiktok apple steam microsoft jetbrains ookla playstation"
+ fi
+ if [ "$services_level" = all ]; then
+  catalog="$catalog primevideo hulu max youtube_premium google_search amazon grok qwen"
+ fi
+ printf '  %s%-22s │ %-9s │ %-9s%s\n' "$CY" "$( [ "$lang" = ru ] && echo 'Сервис' || echo 'Service' )" IPv4 IPv6 "$R"
+ printf '  %s%s%s\n' "$DM" '───────────────────────┼───────────┼───────────' "$R"
+ for svc in $catalog; do
+  r4='—';r6='—'
   for fam in "${families[@]}"; do
-   response=$(curl_probe "-$fam" -L -sS --connect-timeout 3 --max-time "$service_timeout" -o /dev/null -w '%{http_code} %{url_effective}' "$url" 2>/dev/null || true)
-   read -r status finalurl <<< "$response"
-   [[ "$status" =~ ^[1-5][0-9][0-9]$ ]] || status=unavailable
-   if [ "$status" = unavailable ]; then verdict=network_error
-   elif [ "$status" = 401 ] || [ "$status" = 403 ]; then verdict=unknown_auth_or_policy
-   elif [ "$status" = 429 ]; then verdict=unknown_rate_limited
-   else verdict=unknown_http_reachable; fi
-   if [ "$lang" = ru ]; then
-    case "$verdict" in
-      network_error) message='не отвечает / ошибка сети';;
-      unknown_auth_or_policy) message='авторизация, защита или геоблок — не установлено';;
-      unknown_rate_limited) message='ограничение частоты запросов';;
-      *) message='HTTP отвечает; работа сервиса не подтверждена';;
-    esac
-    row "$name IPv$fam" "HTTP $status · $message"
-   else row "$name IPv$fam" "$status / $verdict (not model access)"; fi
-   rec service_http "$name:$fam:$status:$verdict:$finalurl"
+   region_probe "$svc" "$fam"
+   country=${REGION:-unknown}
+   if [ "$fam" = 4 ]; then r4=$country; else r6=$country; fi
+   rec service_region "$svc|$fam|$country|$REGION_REASON|$REGION_SOURCE"
   done
+  [ "$r4" = unknown ] && r4='—'
+  [ "$r6" = unknown ] && r6='—'
+  printf '  %-22s │ %-9s │ %-9s\n' "$(region_label "$svc")" "$r4" "$r6"
  done
-if profile_heavy; then
- row 'ЭКСПЕРИМЕНТАЛЬНЫЕ РЕГИОНАЛЬНЫЕ ПАРСЕРЫ' 'данные сервисов (не CDN; ошибки = unknown)'
- for fam in 4 6; do
-  selected "$fam" || continue
-  google_html=$(curl_probe "-$fam" -fsSL --connect-timeout 3 --max-time 8 --max-filesize 1200000 'https://accounts.google.com/v3/signin/identifier?flowName=GlifSetupAndroid' 2>/dev/null || true)
-  google_region=$(printf '%s' "$google_html" | grep -oE 'name="region"[[:space:]]+value="[A-Z]{2}"' | head -1 | sed -E 's/.*value="([A-Z]{2})"/\1/' || true)
-  [[ "$google_region" =~ ^[A-Z]{2}$ ]] || google_region=unknown
-  row "Google Accounts IPv$fam region" "$google_region (сигнал страницы входа)"
-  rec "region_google_accounts_$fam" "$google_region"
-  chatgpt_init=$(curl_probe "-$fam" -fsSL --connect-timeout 3 --max-time 8 --max-filesize 1200000 'https://ab.chatgpt.com/v1/initialize' 2>/dev/null || true)
-  chatgpt_country=$(printf '%s' "$chatgpt_init" | grep -oE '"derived_fields"[[:space:]]*:[[:space:]]*[{][^}]*"country"[[:space:]]*:[[:space:]]*"[A-Z]{2}"' | head -1 | grep -oE '"country"[[:space:]]*:[[:space:]]*"[A-Z]{2}"' | sed -E 's/.*"([A-Z]{2})"/\1/' || true)
-  [[ "$chatgpt_country" =~ ^[A-Z]{2}$ ]] || chatgpt_country=unknown
-  row "ChatGPT IPv$fam region" "$chatgpt_country (внутренний API, может измениться)"
-  rec "region_chatgpt_$fam" "$chatgpt_country"
-  claude_bootstrap=$(curl_probe "-$fam" -fsSL --connect-timeout 3 --max-time 8 --max-filesize 1200000 'https://claude.ai/api/bootstrap' 2>/dev/null || true)
-  claude_country=$(printf '%s' "$claude_bootstrap" | jq -r '.country // .region.country // empty' 2>/dev/null || true)
-  [[ "$claude_country" =~ ^[A-Z]{2}$ ]] || claude_country=unknown
-  row "Claude IPv$fam region" "$claude_country (bootstrap, без учётных данных)"
-  rec "region_claude_$fam" "$claude_country"
- done
+ printf '  %s%s%s\n' "$DM" '───────────────────────┴───────────┴───────────' "$R"
+ row 'Методика' "$( [ "$lang" = ru ] && echo 'Страна из ответа сервиса; отсутствие не означает блокировку.' || echo 'Service-provided country only; missing does not prove a block.' )"
+elif [ "$services_level" = none ]; then
+ row 'Сервисы' 'отключены / disabled'
+else
+ row 'Сервисы' 'curl is not installed'
 fi
-for fam in 4 6; do
-  selected "$fam" || continue
-  youtube=$(curl_probe "-$fam" -fsSL --compressed --max-time 9 --max-filesize 1500000 'https://www.youtube.com/' 2>/dev/null || true)
-  gl=$(printf '%s' "$youtube" | grep -oE '"INNERTUBE_CONTEXT_GL"[[:space:]]*:[[:space:]]*"[A-Z]{2}"' | head -1 | sed -E 's/.*"([A-Z]{2})"/\1/' || true)
-  if [[ "$gl" =~ ^[A-Z]{2}$ ]]; then
-   row "YouTube IPv$fam context GL" "$gl (page marker, not account country)"
-   rec "youtube_gl_$fam" "$gl"
-  else
-   row "YouTube IPv$fam context GL" 'unknown'
-   rec "youtube_gl_$fam" unknown
-  fi
-  trace=$(curl_probe "-$fam" -fsSL --max-time 7 "https://claude.ai/cdn-cgi/trace" 2>/dev/null || true)
-  edge_loc=$(printf '%s' "$trace" | awk -F= '/^loc=/{print $2;exit}')
-  edge_colo=$(printf '%s' "$trace" | awk -F= '/^colo=/{print $2;exit}')
-  [ -n "$edge_loc" ] || edge_loc=unknown
-  [ -n "$edge_colo" ] || edge_colo=unknown
-  row "Claude IPv$fam CF trace" "loc=$edge_loc; colo=$edge_colo (edge only)"
-  rec "cf_trace_$fam" "$edge_loc:$edge_colo"
- done
-else row 'Service checks' 'skipped (--full)'; fi
 headr 08 'ATTENTION / BROWSER'
 if [ "$browser" = 1 ]; then
  if ! has python3 || ! python3 -c 'import playwright.sync_api' >/dev/null 2>&1; then
