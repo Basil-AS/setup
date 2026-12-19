@@ -68,6 +68,10 @@ WIDTH = 79
 LIVE = False
 
 UI_EN={
+ "ИТОГОВАЯ СВОДКА":"FINAL SUMMARY",
+ "TCP / РАЗДЕЛЬНЫЕ НАПРАВЛЕНИЯ":"TCP / SEPARATE DIRECTIONS",
+ "TCP / ДУПЛЕКС":"TCP / BIDIRECTIONAL",
+ "TCP / СТАТИСТИКА ПО РЕГИОНАМ":"TCP / REGIONAL STATISTICS",
  "ОШИБКИ И НЕДОСТУПНЫЕ УЗЛЫ":"ERRORS / UNREACHABLE NODES",
  "КАЧЕСТВО И ОБЪЁМ":"QUALITY / DATA VOLUME",
  "СЕТЕВАЯ ДОСТУПНОСТЬ":"NETWORK REACHABILITY",
@@ -77,6 +81,15 @@ UI_EN={
  "ПОДГОТОВКА":"SETUP",
  "Регионы":"Regions","Город":"City","Код":"Code","Узел":"Server",
  "Статус":"Status","Причина":"Reason","Адрес / DNS":"Address / DNS",
+ "Всего замеров":"Total tests","Успешно":"Successful",
+ "Заняты после повторов":"Busy after retries",
+ "↑ Мбит/с":"↑ Mbps","↓ Мбит/с":"↓ Mbps","Мбит/с":"Mbps",
+ "Повт. ↑":"Retransmits ↑","Повт. ↓":"Retransmits ↓",
+ "Тест":"Test","Пот.":"Streams","Регионы":"Regions",
+ "Лучший регион":"Best region","Мин.":"Min.","Макс.":"Max.",
+ "Медиана":"Median","Джиттер, мс":"Jitter (ms)","RTT, мс":"RTT (ms)",
+ "Полезные данные ↑":"Payload uploaded ↑","Полезные данные ↓":"Payload downloaded ↓",
+ "Чистое время":"Test runtime","После измерений":"After tests",
  "Режим":"Profile","Количество замеров":"Measurements",
  "Повторы BUSY":"Busy retries","Попытки":"Attempts","Потери":"Loss",
  "Отдача":"Upload","Приём":"Download","Дуплекс":"Duplex",
