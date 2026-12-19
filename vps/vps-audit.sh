@@ -271,6 +271,22 @@ for family in "${families[@]}"; do
     rec "rdap_country_$family" "$registry"
     rec "rdap_network_$family" "$network"
     rec "rdap_range_$family" "$startip - $endip"
+     # BGP origin differs conceptually from RDAP allocation ASN.
+     bgp=$(curl_probe "-$family" -fsSL --connect-timeout 3 --max-time 8 "https://stat.ripe.net/data/network-info/data.json?resource=$addr" 2>/dev/null || true)
+     bgp_prefix=$(printf '%s' "$bgp" | jq -r '.data.prefix // empty' 2>/dev/null)
+     bgp_asns=$(printf '%s' "$bgp" | jq -r '(.data.asns // []) | map(tostring) | join(", ")' 2>/dev/null)
+     [ -n "$bgp_prefix" ] || bgp_prefix=unknown
+     [ -n "$bgp_asns" ] || bgp_asns=unknown
+     row "IPv$family BGP origin" "$bgp_prefix / ASN $bgp_asns (RIPEstat)"
+     rec "bgp_prefix_$family" "$bgp_prefix"
+     rec "bgp_origins_$family" "$bgp_asns"
+     if [[ "$asn" =~ ^[0-9]+$ ]]; then
+      pdb=$(curl_probe "-$family" -fsSL --connect-timeout 3 --max-time 8 "https://www.peeringdb.com/api/net?asn=$asn" 2>/dev/null || true)
+      info_type=$(printf '%s' "$pdb" | jq -r '.data[0].info_type // "unknown"' 2>/dev/null)
+      [ -n "$info_type" ] || info_type=unknown
+      row "IPv$family PeeringDB" "$info_type (самоописание оператора)"
+      rec "peeringdb_type_$family" "$info_type"
+     fi
     fi
     if [ "$mode" = full ]; then
      # Public, unauthenticated external classifiers: results are source claims, not facts.
@@ -609,6 +625,8 @@ def source_for(k):
  if k.startswith('country_'): return 'https://ipinfo.io/country'
  if k.startswith('rdap_'): return 'https://rdap.org/ip/'
  if k.startswith('ipapi.'): return 'https://api.ipapi.is/'
+ if k.startswith('bgp_'): return 'https://stat.ripe.net/data/network-info/data.json'
+ if k.startswith('peeringdb_'): return 'https://www.peeringdb.com/api/net'
  if k.startswith('upload_') or k.startswith('download_'): return 'https://speed.cloudflare.com/'
  if k.startswith('iperf_'): return 'user-specified iperf3 server'
  if k.startswith('proxycheck_'): return 'https://proxycheck.io/api/'
