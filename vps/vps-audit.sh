@@ -52,7 +52,9 @@ choose_tty(){
   IFS= read -r answer <&9 || return 130
   answer=${answer:-$default}
   case "$answer" in q|Q|quit|exit|й|Й) return 130;; esac
-  case "$answer" in [1-9]) REPLY=$answer; return 0;; esac
+  local limit
+  limit=$(printf "%s\n" "$options" | grep -cE "^[0-9]+[[:space:]]" || true)
+  if [[ "$answer" =~ ^[0-9]+$ ]] && ((answer>=1 && answer<=limit)); then REPLY=$answer; return 0; fi
   printf '%s\n' 'Invalid choice / Неверный выбор' >&9
  done
 }
@@ -336,14 +338,14 @@ row 'Default qdisc' "$(sys net.core.default_qdisc)"
 headr 04 'CPU / CRYPTO'
 has openssl && row OpenSSL "$(openssl version)"
 for algo in aes-128-gcm aes-256-gcm chacha20-poly1305; do
- if [ "$mode" = full ] && has openssl; then
+ if profile_heavy && has openssl; then
   raw=$(openssl speed -elapsed -seconds 2 -bytes 8192 -evp "$algo" -aead 2>/dev/null | tail -1)
   if [[ "$raw" == *k ]]; then
    speed=$(awk '{printf "%.0f",$NF/1000}' <<< "$raw"); row "$algo" "$speed MB/s"; rec "$algo" "$speed"
   else row "$algo" unavailable; fi
  else row "$algo" 'skipped (--full)'; fi
 done
-if [ "$mode" = full ] && has sysbench; then
+if profile_heavy && has sysbench; then
  cpu_threads=(1); [ "$vcpu" != 1 ] && cpu_threads+=("$vcpu")
  for n in "${cpu_threads[@]}"; do
   eps=$(sysbench cpu --threads="$n" --time=4 --cpu-max-prime=20000 run 2>/dev/null | awk -F: '/events per second/ {gsub(/^ +/,"",$2);print $2}')
@@ -406,7 +408,7 @@ for family in "${families[@]}"; do
       rec "peeringdb_type_$family" "$info_type"
      fi
     fi
-    if [ "$mode" = full ]; then
+    if profile_heavy; then
      # Public, unauthenticated external classifiers: results are source claims, not facts.
      intel=$(curl_probe "-$family" -fsSL --connect-timeout 3 --max-time 8 "https://api.ipapi.is/?q=$addr" 2>/dev/null || true)
      for property in is_datacenter is_vpn is_proxy is_tor is_abuser; do
@@ -463,7 +465,7 @@ if has ping; then
   row "IPv$fam $host" "loss $(test -n "$loss" && echo "$loss" || echo unknown); RTT $(test -n "$avg" && echo "$avg" || echo unknown) ms"
  done
 fi
-if [ "$mode" = full ] && has curl; then
+if profile_heavy && has curl; then
  for fam in "${families[@]}"; do
   result=$(curl_probe "-$fam" -fsS --max-time 15 -o /dev/null -w '%{http_code} %{speed_download}' 'https://speed.cloudflare.com/__down?bytes=25000000' 2>/dev/null || true)
   read -r status speed <<< "$result"
@@ -558,7 +560,7 @@ headr 07 'IP REPUTATION / SERVICES'
 if [ -n "$proxy" ]; then row Proxy "SOCKS5: target IP family may be selected by proxy"; rec proxy_family "unverified"; fi
 if [ -n "$bind" ]; then row Interface "selected (local routing must support binding)"; fi
 row 'IP risk verdict' 'unknown; do not infer cleanliness from a single source'
-if [ "$mode" = full ] && has getent && selected 4 && [ -z "$proxy" ]; then
+if profile_heavy && has getent && selected 4 && [ -z "$proxy" ]; then
  addr=$(ipcheck 4)
  if valid 4 "$addr"; then
   reverse=$(awk -F. '{print $4"."$3"."$2"."$1}' <<< "$addr")
@@ -582,7 +584,7 @@ if has curl; then
  'Claude Web|https://claude.ai/'
  )
  service_timeout=5
- if [ "$mode" = full ]; then
+ if profile_heavy; then
   service_timeout=7
   services+=(
    'OpenAI API|https://api.openai.com/v1/models'
@@ -615,7 +617,7 @@ if has curl; then
    rec service_http "$name:$fam:$status:$verdict:$finalurl"
   done
  done
-if [ "$mode" = full ]; then
+if profile_heavy; then
  row 'ЭКСПЕРИМЕНТАЛЬНЫЕ РЕГИОНАЛЬНЫЕ ПАРСЕРЫ' 'данные сервисов (не CDN; ошибки = unknown)'
  for fam in 4 6; do
   selected "$fam" || continue
