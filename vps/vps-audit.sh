@@ -270,7 +270,32 @@ for family in "${families[@]}"; do
     rec "rdap_country_$family" "$registry"
     rec "rdap_network_$family" "$network"
     rec "rdap_range_$family" "$startip - $endip"
-   fi
+    fi
+    if [ "$mode" = full ]; then
+     # Public, unauthenticated external classifiers: results are source claims, not facts.
+     intel=$(curl_probe "-$family" -fsSL --connect-timeout 3 --max-time 8 "https://api.ipapi.is/?q=$addr" 2>/dev/null || true)
+     for property in is_datacenter is_vpn is_proxy is_tor is_abuser; do
+      state=$(printf '%s' "$intel" | jq -r --arg k "$property" 'if has($k) and .[$k] != null then (.[$k] | tostring) else "unknown" end' 2>/dev/null)
+      [ -n "$state" ] || state=unknown
+      case "$property" in
+       is_datacenter) title=datacenter;; is_vpn) title=VPN;;
+       is_proxy) title=proxy;; is_tor) title=Tor;;
+       is_abuser) title=abuser;; esac
+      row "IPv$family ipapi.is $title" "$state (заявление источника)"
+      rec "ipapi.$property.$family" "$state"
+     done
+     result=$(curl_probe "-$family" -fsSL --connect-timeout 3 --max-time 8 "https://proxycheck.io/v2/$addr?vpn=1&risk=1" 2>/dev/null || true)
+     pstatus=$(printf '%s' "$result" | jq -r '.status // "unknown"' 2>/dev/null)
+     proxy_flag=$(printf '%s' "$result" | jq -r --arg ip "$addr" '.[$ip].proxy // "unknown"' 2>/dev/null)
+     proxy_type=$(printf '%s' "$result" | jq -r --arg ip "$addr" '.[$ip].type // "unknown"' 2>/dev/null)
+     proxy_risk=$(printf '%s' "$result" | jq -r --arg ip "$addr" '.[$ip].risk // "unknown"' 2>/dev/null)
+     [ -n "$pstatus" ] || pstatus=unknown
+     if [ "$pstatus" != ok ]; then
+      proxy_flag=unknown; proxy_type=unknown; proxy_risk=unknown
+     fi
+     row "IPv$family proxycheck.io" "proxy=$proxy_flag, тип=$proxy_type, риск=$proxy_risk (источник)"
+     rec "proxycheck_$family" "$pstatus:$proxy_flag:$proxy_type:$proxy_risk"
+    fi
   fi
  else row "IPv$family outbound" 'unavailable or probe failed'; rec "ipv$family" unavailable; fi
  if has ip; then
@@ -522,6 +547,8 @@ def source_for(k):
  if k.startswith('country_ipwho_'): return 'https://ipwho.is/'
  if k.startswith('country_'): return 'https://ipinfo.io/country'
  if k.startswith('rdap_'): return 'https://rdap.org/ip/'
+ if k.startswith('ipapi.'): return 'https://api.ipapi.is/'
+ if k.startswith('proxycheck_'): return 'https://proxycheck.io/api/'
  if k.startswith('youtube_gl_'): return 'https://www.youtube.com/ INNERTUBE_CONTEXT_GL'
  if k.startswith('cf_trace_'): return 'https://claude.ai/cdn-cgi/trace'
  if k.startswith('asn_'): return 'https://ipwho.is/'
