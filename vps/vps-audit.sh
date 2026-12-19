@@ -679,9 +679,9 @@ region_probe(){
  youtube|youtube_premium) url='https://www.youtube.com/sw.js_data'; pattern='"INNERTUBE_CONTEXT_GL"[[:space:]]*:[[:space:]]*"([A-Z]{2})"' ;;
  chatgpt) url='https://ab.chatgpt.com/v1/initialize'; pattern='"country"[[:space:]]*:[[:space:]]*"([A-Z]{2})"' ;;
  claude) url='https://claude.ai/api/bootstrap'; selector='.country // .region.country' ;;
- gemini) url='https://gemini.google.com/app'; pattern='"countryCode"[[:space:]]*:[[:space:]]*"([A-Z]{2})"' ;;
+ gemini) url='https://gemini.google.com/app'; REGION_REASON=unsupported_public_region_marker ;;
  netflix) url='https://api.fast.com/netflix/speedtest/v2?https=true&urlCount=1'; selector='.client.location.country' ;;
- disney) url='https://www.disneyplus.com/'; pattern='"countryCode"[[:space:]]*:[[:space:]]*"([A-Z]{2})"' ;;
+ disney) url='https://www.disneyplus.com/'; REGION_REASON=unsupported_public_region_marker ;;
  spotify) url='https://spclient.wg.spotify.com/signup/public/v1/account/?validate=1'; selector='.country' ;;
  twitch) url='https://www.twitch.tv/'; pattern='"countryCode"[[:space:]]*:[[:space:]]*"([A-Z]{2})"' ;;
  reddit) url='https://www.reddit.com/api/v1/not-found'; pattern='country code:[[:space:]]*([A-Z]{2})' ;;
@@ -692,15 +692,16 @@ region_probe(){
  jetbrains) url='https://data.services.jetbrains.com/geo'; selector='.code' ;;
  ookla) url='https://www.speedtest.net/api/js/config-sdk'; selector='.location.countryCode' ;;
  playstation) url='https://www.playstation.com/'; pattern='[Cc]ookie:[[:space:]]*country=([A-Z]{2})'; headers=(-i) ;;
- primevideo) url='https://www.primevideo.com/'; pattern='"countryCode"[[:space:]]*:[[:space:]]*"([A-Z]{2})"' ;;
- hulu) url='https://www.hulu.com/'; pattern='"country"[[:space:]]*:[[:space:]]*"([A-Z]{2})"' ;;
- max) url='https://www.max.com/'; pattern='"countryCode"[[:space:]]*:[[:space:]]*"([A-Z]{2})"' ;;
- google_search) url='https://www.google.com/search?q=example'; pattern='"countryCode"[[:space:]]*:[[:space:]]*"([A-Z]{2})"' ;;
- amazon) url='https://www.amazon.com/'; pattern='"countryCode"[[:space:]]*:[[:space:]]*"([A-Z]{2})"' ;;
- grok) url='https://grok.com/'; pattern='"countryCode"[[:space:]]*:[[:space:]]*"([A-Z]{2})"' ;;
- qwen) url='https://chat.qwen.ai/'; pattern='"countryCode"[[:space:]]*:[[:space:]]*"([A-Z]{2})"' ;;
+ primevideo) url='https://www.primevideo.com/'; REGION_REASON=unsupported_public_region_marker ;;
+ hulu) url='https://www.hulu.com/'; REGION_REASON=unsupported_public_region_marker ;;
+ max) url='https://www.max.com/'; REGION_REASON=unsupported_public_region_marker ;;
+ google_search) url='https://www.google.com/search?q=example'; REGION_REASON=unsupported_public_region_marker ;;
+ amazon) url='https://www.amazon.com/'; REGION_REASON=unsupported_public_region_marker ;;
+ grok) url='https://grok.com/'; REGION_REASON=unsupported_public_region_marker ;;
+ qwen) url='https://chat.qwen.ai/'; REGION_REASON=unsupported_public_region_marker ;;
  esac
  REGION_SOURCE=$url
+ if [ "$REGION_REASON" = unsupported_public_region_marker ]; then return 0; fi
  body=$(curl_probe "-$family" -sS -L --compressed --connect-timeout 2 --max-time "$service_timeout" --max-filesize 900000 "${headers[@]}" "$url" 2>/dev/null || true)
  if [ -n "$selector" ]; then REGION=$(region_json "$body" "$selector"); fi
  if [ -z "$REGION" ] && [ -n "$pattern" ] && [[ "$body" =~ $pattern ]]; then REGION=${BASH_REMATCH[1]}; fi
@@ -738,6 +739,9 @@ if [ "$services_level" != none ] && has curl; then
  fi
  if [ "$services_level" = all ]; then
   catalog="$catalog primevideo hulu max youtube_premium google_search amazon grok qwen"
+ fi
+ if [ -n "$proxy" ]; then
+  row 'SOCKS5h' 'Семейство выходного IP определяется прокси; IPv4/IPv6 в таблице не подтверждены'
  fi
  printf '  %s%-22s │ %-9s │ %-9s%s\n' "$CY" "$( [ "$lang" = ru ] && echo 'Сервис' || echo 'Service' )" IPv4 IPv6 "$R"
  printf '  %s%s%s\n' "$DM" '───────────────────────┼───────────┼───────────' "$R"
