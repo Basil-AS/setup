@@ -273,6 +273,12 @@ for family in "${families[@]}"; do
  addr=$(ipcheck "$family")
  if valid "$family" "$addr"; then
   row "IPv$family outbound" "$addr"; rec "ipv$family" "$addr"
+  if has getent; then
+   ptr=$(getent hosts "$addr" 2>/dev/null | awk 'NR==1{print $2}')
+   [ -n "$ptr" ] || ptr=unknown
+   row "IPv$family reverse DNS (PTR)" "$ptr"
+   rec "rdns_$family" "$ptr"
+  fi
   geo=$(curl_probe "-$family" -fsSL --connect-timeout 3 --max-time 6 https://ipinfo.io/country 2>/dev/null | tr -d '\r\n' || true)
   [[ "$geo" =~ ^[A-Z]{2}$ ]] || geo='unknown (нет ответа или отказ источника)'
   row "IPv$family IPinfo country" "$geo"; rec "country_$family" "$geo"
@@ -697,6 +703,7 @@ def source_for(k):
  if k.startswith('ipapi.'): return 'https://api.ipapi.is/'
  if k.startswith('bgp_'): return 'https://stat.ripe.net/data/network-info/data.json'
  if k.startswith('peeringdb_'): return 'https://www.peeringdb.com/api/net'
+ if k.startswith('rdns_'): return 'system resolver (reverse DNS)'
  if k.startswith('region_google_accounts_'): return 'https://accounts.google.com/v3/signin/identifier'
  if k.startswith('region_chatgpt_'): return 'https://ab.chatgpt.com/v1/initialize'
  if k.startswith('region_claude_'): return 'https://claude.ai/api/bootstrap'
