@@ -271,6 +271,10 @@ for family in "${families[@]}"; do
     network=$(printf %s "$rdap" | jq -r '.name // empty' 2>/dev/null)
     startip=$(printf %s "$rdap" | jq -r '.startAddress // empty' 2>/dev/null)
     endip=$(printf %s "$rdap" | jq -r '.endAddress // empty' 2>/dev/null)
+    [ -n "$registry" ] || registry=unknown
+    [ -n "$network" ] || network=unknown
+    [ -n "$startip" ] || startip=unknown
+    [ -n "$endip" ] || endip=unknown
     row "IPv$family RDAP registry" "$registry / $network"
     row "IPv$family RDAP range" "$startip - $endip"
     rec "rdap_country_$family" "$registry"
