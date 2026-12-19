@@ -51,10 +51,16 @@ reboot
 
 Цветной отчёт на русском языке: IPv4/IPv6, скорость TCP в обе стороны, повторы TCP, RTT, автоматическая очередь занятых серверов.
 
-Москва (по умолчанию):
+Интерактивное меню (Москва по умолчанию, выбор регионов, IP, полноты, времени и потоков):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/iperf-mts.sh | bash
+```
+
+Автоматический быстрый двунаправленный тест Москвы:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/iperf-mts.sh | bash -s -- --quick
 ```
 
 Все регионы и расширенная проверка:

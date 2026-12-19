@@ -43,6 +43,65 @@ class TestMTS(unittest.TestCase):
         self.assertEqual(len(tasks),7)
         self.assertEqual(len(mts.tasks_for(mts.SERVERS[0],4,"127.0.0.1",mts.parse_args(["--full","-P","1"]))),5)
         self.assertEqual(len(mts.tasks_for(mts.SERVERS[0],4,"127.0.0.1",mts.parse_args(["--bidir","--udp"]))),3)
+    def test_profiles(self):
+        for name,count in (("quick",1),("standard",3),("full",7),("max",13)):
+            a=mts.parse_args(["--"+name,"-4","--all"])
+            plan=mts.plan_tasks(mts.SERVERS,a)
+            self.assertEqual(len(plan),15*count)
+            self.assertTrue(all(x["mode"]=="bidir" for x in plan[:15]))
+            self.assertEqual(len(set(x["code"] for x in plan[:15])),15)
+        a=mts.parse_args(["--max","--udp-rate","100M","-4"])
+        plan=mts.plan_tasks(mts.SERVERS[:1],a)
+        self.assertEqual({x["udp_rate"] for x in plan if x["protocol"]=="UDP"},{"50000000","100000000"})
+    def test_menu_defaults(self):
+        with contextlib.redirect_stdout(io.StringIO()):
+            a=mts.interactive_menu(io.StringIO("\n"*10))
+        self.assertEqual(a.profile,"standard")
+        self.assertEqual(mts.select_servers(a)[0][0],"msk")
+        self.assertEqual(a.time,10)
+    def test_menu_manual_regions(self):
+        # Geography, selection, family, quick, seconds, streams, retries, ICMP, output, start.
+        with contextlib.redirect_stdout(io.StringIO()):
+            a=mts.interactive_menu(io.StringIO("4\n1,3,10-12\n2\n1\n3\n2\n1\n2\n1\n1\n"))
+        self.assertEqual([x[0] for x in mts.select_servers(a)],["msk","spb","nsk","irk","ykt"])
+        self.assertEqual((a.family,a.time,a.parallel,a.retries,a.no_ping),(4,3,2,1,True))
+    def test_menu_cancel(self):
+        with contextlib.redirect_stdout(io.StringIO()), self.assertRaises(KeyboardInterrupt):
+            mts.interactive_menu(io.StringIO("q\n"))
+    def test_stream(self):
+        events=[{"event":"start","data":{}},{"event":"interval","data":{"sum":summary(100e6)}},
+                {"event":"end","data":{"sum_sent":summary(100e6),"sum_received":summary(90e6)}}]
+        seen=[]
+        command=[mts.sys.executable,"-c","import sys; print(sys.argv[1], flush=True); print('debug',file=sys.stderr)","\n".join(map(json.dumps,events))]
+        stdout,stderr,rc,raw=mts.stream_run(command,5,seen.append)
+        self.assertEqual(rc,0)
+        self.assertIn("debug",stderr)
+        self.assertEqual(len(seen),1)
+        self.assertEqual(mts.interpret(stdout,stderr,rc,row())["upload_mbps"],90)
+        self.assertEqual(len(raw.splitlines()),3)
+    def test_speed_before_icmp(self):
+        calls=[]
+        def proc(cmd,timeout):
+            if "--version" in cmd:
+                return types.SimpleNamespace(stdout="iperf 3.test",stderr="",returncode=0)
+            calls.append("speed")
+            return types.SimpleNamespace(stdout=data({"sum_sent":summary(100e6),"sum_received":summary(90e6),
+                "sum_sent_bidir_reverse":summary(90e6),"sum_received_bidir_reverse":summary(80e6)}),stderr="",returncode=0)
+        with contextlib.redirect_stdout(io.StringIO()), patch.object(mts.shutil,"which",return_value="/mock/iperf3"), patch.object(mts,"resolve",side_effect=lambda h,f:(calls.append("dns") or ("OK",["192.0.2.1"]))), patch.object(mts,"ping",side_effect=lambda h,f:(calls.append("ping") or (1,0))), patch.object(mts,"output_of",side_effect=proc):
+            self.assertEqual(mts.main(["--quick","--server","msk","--server","spb","-4"]),0)
+        self.assertEqual(calls,["dns","speed","dns","speed","ping","ping"])
+    def test_progress_grid(self):
+        for width in (79,112):
+            with contextlib.redirect_stdout(io.StringIO()) as capture, patch.object(mts,"WIDTH",width), patch.object(mts,"LIVE",False):
+                progress=mts.Progress()
+                self.assertFalse(progress.table.vertical)
+                for i,mode in enumerate(("bidir","upload","download"),1):
+                    r={**row(mode),"city":"Петропавловск-Камчатский","status":"OK","upload_mbps":1035.2,"download_mbps":975.8}
+                    progress.done(r,i)
+                progress.finish()
+            points=[tuple(i for i,c in enumerate(l) if c=="│") for l in capture.getvalue().splitlines() if "│" in l]
+            self.assertTrue(all(x==points[0] for x in points))
+            self.assertTrue(all(len(l)==width for l in capture.getvalue().splitlines()))
     def test_tcp_upload(self):
         r=mts.interpret(data({"sum_sent":summary(100e6,15),"sum_received":summary(90e6),
             "streams":[{"sender":{"mean_rtt":3210}}]}),"",0,row())
@@ -104,12 +163,12 @@ class TestMTS(unittest.TestCase):
     def test_full_mock_report(self):
         with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()) as capture:
             with patch.object(mts.shutil,"which",return_value="/mock/iperf3"), patch.object(mts,"resolve",return_value=("OK",["127.0.0.1"])), patch.object(mts,"ping",return_value=(2,0)), patch.object(mts,"output_of") as proc:
-                proc.side_effect=lambda cmd,timeout: types.SimpleNamespace(stdout="iperf 3.test" if "--version" in cmd else data({"sum_sent":summary(100e6,10),"sum_received":summary(90e6)}),stderr="",returncode=0)
+                proc.side_effect=lambda cmd,timeout: types.SimpleNamespace(stdout="iperf 3.test" if "--version" in cmd else data({"sum_sent":summary(100e6,10),"sum_received":summary(90e6),"sum_sent_bidir_reverse":summary(90e6,12),"sum_received_bidir_reverse":summary(80e6)}),stderr="",returncode=0)
                 self.assertEqual(mts.main(["-4","--out",d]),0)
             folder=next(Path(d).iterdir())
             with (folder/"summary.csv").open(encoding="utf-8") as file:
                 results=list(csv.DictReader(file))
-            self.assertEqual(len(results),2)
+            self.assertEqual(len(results),3)
             self.assertEqual(results[0]["upload_mbps"],"90.0")
             self.assertTrue((folder/"summary.json").exists())
             self.assertIn("ИТОГОВАЯ СВОДКА",capture.getvalue())
