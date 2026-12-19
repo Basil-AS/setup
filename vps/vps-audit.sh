@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # VPS Audit: bounded, read-only-first Linux VPS inspection.
 set -u
+original_locale="${LC_ALL:-${LC_MESSAGES:-${LANG:-C}}}"
 export LC_ALL=C
 mode=quick; json=; family_filter=; bind=; proxy=; browser=0; browser_dir=; lang=auto; iperf_target=
 services_level=auto; interactive=auto; color_choice=auto; argv_count=$#
@@ -37,7 +38,7 @@ while [ "$#" -gt 0 ]; do
  esac
 done
 # Preserve caller locale before deterministic parsing overrides.
-requested_locale=$(printf '%s' "${LC_ALL:-${LC_MESSAGES:-${LANG:-C}}}" | tr '[:upper:]' '[:lower:]')
+requested_locale=$(printf '%s' "$original_locale" | tr '[:upper:]' '[:lower:]')
 if [ "$lang" = auto ]; then
  case "$requested_locale" in ru*|ru_*|ru-*) lang=ru;; *) lang=en;; esac
 fi
