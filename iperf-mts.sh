@@ -116,8 +116,28 @@ UI_EN={
  "Только дуплекс":"Duplex only","Доступность без нагрузки":"Connectivity without load",
  "Свои параметры":"Custom settings"
 }
+UI_EN_PARTS=[
+ ("Санкт-Петербург","Saint Petersburg"),("Петропавловск-Камчатский","Petropavlovsk-Kamchatsky"),
+ ("Южно-Сахалинск","Yuzhno-Sakhalinsk"),("Новосибирск","Novosibirsk"),
+ ("Владивосток","Vladivostok"),("Краснодар","Krasnodar"),("Казань","Kazan"),
+ ("Тюмень","Tyumen"),("Якутск","Yakutsk"),("Иркутск","Irkutsk"),("Вологда","Vologda"),
+ ("Ярославль","Yaroslavl"),("Реутов","Reutov"),("Москва","Moscow"),
+ ("Быстрый","Quick"),("Обычный","Standard"),("Полный","Full"),
+ ("Максимальный","Maximum"),("Доступность","Connectivity"),
+ ("Без нагрузки","No load"),("Сервер","Server"),("Узлы","Nodes"),
+ ("Узлов","Nodes"),("Регионы","Regions"),("Занят","Busy"),
+ ("Только","Only"),("Проверка","Check"),("Выбор","Select"),
+ ("Отмена","Cancel"),("Назад","Back"),("Нагрузка","Load"),
+ ("нет данных","no data"),("Нет маршрута","No route"),
+ ("Повторы","Retries"),("Потери","Loss"),("Готово","Ready")
+]
 def tr(value):
-    return UI_EN.get(str(value),str(value)) if LANGUAGE=="en" else str(value)
+    v=str(value)
+    if LANGUAGE!="en": return v
+    if v in UI_EN: return UI_EN[v]
+    for ru,en in UI_EN_PARTS:
+        v=v.replace(ru,en)
+    return v
 
 def paint(s, code):
     return "\033[" + code + "m" + s + "\033[0m" if COLOR else s
@@ -230,6 +250,7 @@ class Table:
         self.rule("└","┴","┘")
 
 def short_note(text, color=""):
+    text=tr(text)
     for chunk in textwrap.wrap(text, width=max(10,WIDTH-2), break_long_words=True, break_on_hyphens=False) or [""]:
         print("  "+(paint(chunk,color) if color else chunk), flush=True)
 
@@ -467,12 +488,12 @@ class Menu:
             except (OSError,ValueError,AttributeError,ImportError):
                 self.keys = False
     def heading(self,title,detail=""):
-        print("\n"+paint(title,"1;36"),flush=True)
+        print("\n"+paint(tr(title),"1;36"),flush=True)
         if detail:
             short_note(detail,"90")
     def ask(self,prompt,default,validate=lambda x: True):
         while True:
-            print("  "+paint(prompt,"1")+" "+paint(f"[{default}]","36")+": ",end="",flush=True)
+            print("  "+paint(tr(prompt),"1")+" "+paint(f"[{default}]","36")+": ",end="",flush=True)
             answer=self.terminal.readline()
             if not answer:
                 raise KeyboardInterrupt
@@ -495,6 +516,7 @@ class Menu:
         width=max(10,min(88,WIDTH-8))
         for i,option in enumerate(options,1):
             label,detail,color=option
+            label,detail=tr(label),tr(detail)
             selected=i==active
             marker=paint("›","1;36") if selected else " "
             key=paint(f"{i:>2}.","1;36" if selected else "90")
@@ -1285,7 +1307,7 @@ def key_value_table(items):
     t = Table(["Параметр","Значение"],[27,min(78,max(20,WIDTH-30))],[14,12])
     t.start()
     for key,value in items:
-        t.row([key,value])
+        t.row([tr(key),tr(value)])
     t.finish()
 
 def title_banner():
