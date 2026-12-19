@@ -43,6 +43,9 @@ curlopts=()
 curl_probe(){ command curl "${curlopts[@]}" "$@"; }
 selected(){ [ -z "$family_filter" ] || [ "$family_filter" = "$1" ]; }
 has(){ command -v "$1" >/dev/null 2>&1; }
+if [ "$lang" = ru ] && has locale && locale -a 2>/dev/null | grep -qiE '^(C\.utf8|C\.UTF-8)$'; then
+ export LC_ALL=C.UTF-8
+fi
 if [ -t 1 ] && [ -z "$(printenv NO_COLOR 2>/dev/null)" ] && [ "$(printenv TERM 2>/dev/null)" != dumb ]; then
  CY=$'\033[1;36m'; GN=$'\033[1;32m'; YL=$'\033[1;33m'
  RD=$'\033[1;31m'; DM=$'\033[2m'; B=$'\033[1m'; R=$'\033[0m'
