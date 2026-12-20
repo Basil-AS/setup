@@ -25,7 +25,7 @@ Colors are enabled only for TTY unless explicitly overridden with `--color=alway
 
 ## Layout
 
-- Use the MTS frame (┌─┬─┐, │, └─┴─┘), cyan headings, gray borders, one consistent section hierarchy and profiles I–IV in green/cyan/magenta/yellow. Compact VPS output groups inventory and service states; `--verbose` restores low-level fields.
+- Use the common default result frame (┌─┬─┐, │, └─┴─┘), cyan headings, gray borders, one consistent section hierarchy and profiles I–IV in green/cyan/magenta/yellow. Compact VPS output groups inventory and service states; `--verbose` restores low-level fields.
 - Width-aware rows: compute display width based on Unicode characters, not byte counts. Apply ANSI color after padding. Wrap long values without truncating IPv6, URL, names, error messages or units.
 - Use 2–3 columns for concise repeated states, and a vertical fallback when the viewport is too narrow. Prefer one table for 20 regional services over 20 verbose status paragraphs.
 - Store full diagnostic causes and raw numeric measurements in JSON; terminal view should emphasize the country, state, performance and actionable warnings.
@@ -52,3 +52,7 @@ Both scripts must be exercised in GitHub Actions:
 ## Maintenance
 
 VPS Audit's Bash primitives are `ui_heading`, `ui_start`, `ui_cells`, `ui_close`, `row`, `ui_progress`, `choose_tty`, `region_probe` and `rec`. MTS iPerf's Python primitives are `paint`, `Table`, `section`, `Menu`, `tr` and `Progress`. Keep their color semantics and report hierarchy aligned. Because both entrypoints must run independently through a single `curl`, reusable design behavior lives in this contract and regression fixtures; avoid a mandatory network-time dependency on a second UI script.
+
+## Service backend
+
+VPS Audit embeds a generated, reviewable native HTTP module from `vps/src/service_probes.py`. It keeps each probe and family independent, including HTTP-only, CDN and explicit-IP database results. The embedded artifact is checked in CI. A 401 or HTTP 200 is a transport observation, not verified account or model availability. Do not copy secret-bearing request templates, forced region parameters or cookies from other tools.

@@ -1,0 +1,10 @@
+{
+ "google/accounts_region":{"code":200,"body":"<input value='JP' name='region'>"},
+ "apple/gcc":{"code":200,"body":"DE"},
+ "jetbrains/geo":{"code":200,"body":"{\"code\":\"FR\"}"},
+ "reddit/not_found_region":{"code":404,"body":"country code: US"},
+ "youtube/sw_data":{"code":200,"body":")]}'\n[[null,null,[[[null,\"GB\"]]]]]"},
+ "gemini/html_alpha3":{"code":200,"body":",2,1,200,\"DEU\""},
+ "gemini/rpc_location":{"code":200,"body":"[[\"wrb.fr\",\"K4WWud\",\"[[\\\"Berlin, Germany\\\"]]\"]]"},
+ "openai_api/api_http":{"code":401,"body":"{\"error\":\"Missing credentials\"}"}
+}

@@ -23,6 +23,10 @@ jobs:
           bash -n vps/vps-audit.sh
       - name: MTS iperf offline suite
         run: python3 -m unittest discover -s tests -p 'test_iperf_mts.py' -v
+      - name: VPS native service probes
+        run: |
+          python3 vps/src/embed_probes.py --check
+          python3 -m unittest discover -s vps/tests -p test_service_probes.py -v
       - name: VPS audit offline suite
         run: bash vps/tests/test-vps-audit.sh
       - name: VPS interactive TTY wizard

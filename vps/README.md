@@ -17,9 +17,23 @@
 
 ### Регионы и сервисы
 
-Таблица **Сервис | IPv4 | IPv6** пытается извлечь именно код страны из ответа самого сервиса (по аналогии с IPRegion), а не из GeoIP, ASN, RDAP или адреса узла CDN. В каталоге: Google Accounts, YouTube, ChatGPT, Claude, Gemini, Netflix, Disney+, Spotify, Twitch, Reddit, TikTok, Apple, Steam, Microsoft, JetBrains, Ookla, PlayStation, Prime Video, Hulu, HBO Max, YouTube Premium, Google Search, Amazon, Grok и Qwen.
+VPS Audit 0.5.0 использует независимый нативный HTTP-бэкенд Python 3 + системный libcurl. Внешние исполняемые скрипты не скачиваются и не запускаются. Оба семейства IP проверяются параллельно, не более 8 запросов одновременно, с отдельным таймаутом и ограничением размера ответа. Интерфейс и явный SOCKS5 передаются в libcurl; прокси из окружения автоматически не используется. При SOCKS5 семейство конечного выхода неизвестно, даже если локальный сокет использует IPv4/IPv6.
 
-**«—» означает «страна не определена»**, а не отсутствие сервиса, блокировку или плохой IP. Некоторые платформы требуют анонимный токен приложения/запрос особого типа, динамически меняют HTML/JSON или не возвращают страну неавторизованным клиентам. В таких случаях скрипт не выдаёт HTTP 200/403 или GeoIP за страну сервиса. В JSON-отчёте каждого запроса сохраняются URL источника, метод и причина `network_or_auth` / `marker_unavailable` / `service_marker`. Этим же отдельно объясняется, почему VPN может работать, а регион сервиса определить не удалось.
+**Разделы таблиц:**
+
+- Наблюдаемые исходящие IP: ipify, Cloudflare, ifconfig.co, IPinfo; разногласия отмечаются отдельно.
+- Регионы сервисов: Google Accounts, Gemini RPC и HTML, YouTube JSON и HTML, Google Terms, Search (подвал и явная атрибуция к IP), Play, ChatGPT, Claude, Netflix/Fast, Spotify, Twitch, Reddit, TikTok, Apple, Steam, Microsoft, Bing, JetBrains, Ookla, PlayStation, Prime Video, Deezer, Disney+, HBO Max, Paramount+.
+- HTTP / доступность: веб-площадки, YouTube Premium/Music, AI Studio, NotebookLM, Gemini API, OpenAI, Anthropic, Grok, Qwen, Kimi, GLM, MiniMax, Doubao, SiliconFlow, DeepSeek, Mistral, Perplexity; полный профиль — дополнительные региональные стриминги, музыка, спорт.
+- GeoIP: независимые базы по явно наблюдавшемуся адресу (country.is, GeoJS, ipapi.co, ipapi.is, IPinfo, IPQuery, ipwho.is, IP2Location, IP-API demo); Cloudflare trace отдельно сообщает наблюдаемую провайдером локацию. RIPE — отдельный регистрационный источник.
+- CDN: узлы Googlevideo и Cloudflare отдельно, без переноса их страны на клиента.
+
+**✓** — найден собственный региональный маркер; **○ HTTP 200/401** — HTTP-сервер ответил, аутентификация/воспроизведение не подтверждены; **✕ регион** — явное сообщение о региональном ограничении; **—** — достоверный результат отсутствует. Несогласованные страны показываются через косую черту. В компактном режиме методы одного сервиса группируются, в `--verbose` — отдельная строка для каждого метода, HTTP-код, время и причина. В режиме `--services=none` проверки каталога отключены.
+
+Результаты JSON хранят отдельную запись на метод и семейство: `service`, `method`, `country` (ISO 3166-1 alpha-2 или null), `city`, `ip_version`, `http_status`, `latency_ms`, `status`, `error`, `source`, `signal_scope`, `family_verified`, `observed_ip`, `checked_at_utc`, `parser_version`. Страна из GeoIP не подставляется в сервисный результат. Неавторизованные API-проверки не отправляют запросы моделям. Google Maps Geolocation не включён, поскольку требует своего API-ключа. Не используются cookies согласия, принудительные `gl`/`uule`, чужие учётные данные или регистрация устройств. Поэтому некоторые непубличные методы могут оставаться неизвестными.
+
+Методы основаны на открытых проектах [IPRegion](https://github.com/vernette/ipregion), [GeoCheck](https://github.com/remnawave/geocheck), RegionRestrictionCheck ([1-stream](https://github.com/1-stream/RegionRestrictionCheck), [xykt](https://github.com/xykt/RegionRestrictionCheck), [lmc999](https://github.com/lmc999/RegionRestrictionCheck)). Переписаны на независимый HTTP-интерфейс; неофициальные endpoints могут изменяться. Синтетические проверки парсеров не являются доказательством работы всех сервисов на реальной сети.
+
+Для разработки: `python3 vps/src/embed_probes.py` синхронизирует встроенный модуль со своим исходником; `--check` проверяет синхронизацию. Переменная `VPS_AUDIT_OFFLINE_FIXTURE` предназначена для тестов сервисного каталога; такие данные помечаются как fixture и не являются реальными измерениями.
 
 ### Дополнительные параметры
 
@@ -36,7 +50,7 @@ bash vps/vps-audit.sh --quick --lang=en --no-color
 ---
 
 
-**Предварительная версия 0.4.x.** Универсальный однокомандный бенчмарк Linux VPS: железо, KVM/виртуализация, возможности ядра для VPN, IPv4/IPv6, GeoIP, репутация адресов, доступность сервисов, диск, CPU, сеть и итоговая сводка.
+**Предварительная версия 0.5.x.** Универсальный однокомандный бенчмарк Linux VPS: железо, KVM/виртуализация, возможности ядра для VPN, IPv4/IPv6, GeoIP, репутация адресов, доступность сервисов, диск, CPU, сеть и итоговая сводка.
 
 Интерфейс **на русском языке по умолчанию**. При работе в цветном терминале используются ANSI-цвета, статусы и структурированные секции. `--no-color`, переменная `NO_COLOR` и отсутствие TTY отключают оформление. Запись строгого JSON доступна для машинной обработки и сравнения серверов.
 

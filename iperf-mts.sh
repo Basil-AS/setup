@@ -30,7 +30,7 @@ import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 
-VERSION = "2.3.0"
+VERSION = "2.4.0"
 LANGUAGE = "ru"
 PROFILES = {"quick":"Быстрый", "standard":"Обычный", "full":"Полный", "max":"Максимальный"}
 PROFILE_COLORS = {"quick":"32","standard":"36","full":"35","max":"33"}
@@ -186,7 +186,8 @@ def line(width=None):
 
 def section(title):
     print()
-    print(paint("  ━━  "+tr(title), "1;36"))
+    for chunk in wrap_cell("  ━━  "+tr(title),WIDTH):
+        print(paint(chunk, "1;36"))
     line()
 
 def status_cell(status):
@@ -1354,8 +1355,8 @@ def compact_report(rows,endpoints,a):
     has_ping=not a.no_ping
     geo_used=any(geo_label(e) for e in endpoints)
     # Merge fields when columns cannot fit. Never remove addresses or actual metrics.
-    wide=WIDTH>=100
-    medium=WIDTH>=73
+    wide=WIDTH>=108
+    medium=WIDTH>=90
     if check:
         headers=["Узел / IP","Адрес / DNS","TCP-порт","Порт, мс"]+(["ICMP, мс / %"] if has_ping else [])
         ideal=[24,39,14,12]+([18] if has_ping else [])
@@ -1370,7 +1371,7 @@ def compact_report(rows,endpoints,a):
     else:
         headers=["Узел / IP","Адрес / DNS","Результат"]
         ideal=[17,22,40]; minimum=[10,12,17]
-    t=Table(headers,ideal,minimum,right=(3,4) if not check and medium else (),compact=True)
+    t=Table(headers,ideal,minimum,right=(3,4) if not check and medium else ())
     t.start()
     seen=set()
     for (key,proto,n,target,kind),ds in grouped:
@@ -1520,7 +1521,7 @@ def compact_settings(a,servers,planned):
 def compact_summary(rows,elapsed,a):
     counts=Counter(r["status"] for r in rows)
     good=[r for r in rows if r["status"]=="OK"]
-    parts=[("✓" if len(good)==len(rows) else "!")+f" {len(good)}/{len(rows)}",duration(elapsed)]
+    parts=[("✓" if rows and len(good)==len(rows) else "—" if not rows else "✕")+f" {len(good)}/{len(rows)}",duration(elapsed)]
     if not a.precheck:
         total=sum((r.get("upload_bytes") or 0)+(r.get("download_bytes") or 0) for r in good)
         if total:
@@ -1665,7 +1666,8 @@ def key_value_table(items):
 
 def title_banner():
     title = f"MTS  /  iPerf3  •  v{VERSION}" if LANGUAGE=="en" else f"МТС  /  iPerf3  •  v{VERSION}"
-    print(paint("  "+title,"1;36"),flush=True)
+    for chunk in wrap_cell("  "+title,WIDTH):
+        print(paint(chunk,"1;36"),flush=True)
     print(paint("  "+"━"*max(1,min(60,WIDTH-4)),"36"),flush=True)
 
 def settings_table(a,servers,count):

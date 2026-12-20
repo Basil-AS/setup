@@ -15,6 +15,10 @@ jobs:
       - uses: actions/checkout@v4
       - name: Shell syntax
         run: bash -n vps/vps-audit.sh
+      - name: Native service probes
+        run: |
+          python3 vps/src/embed_probes.py --check
+          python3 -m unittest discover -s vps/tests -p test_service_probes.py -v
       - name: Offline functional tests
         run: bash vps/tests/test-vps-audit.sh
       - name: VPS interactive TTY wizard
