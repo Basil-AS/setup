@@ -66,3 +66,7 @@ to verify both independent shell entrypoints embed exactly the same implementati
 No sibling file or third-party UI package is needed at runtime. Python 3 is required
 for both tools. VPS Audit buffers individual tables and renders each section with
 the same geometry, Unicode widths, ANSI handling and vertical fallback as MTS.
+
+## Компактный интерфейс 0.7 / 2.6
+
+Акцентные заголовки без горизонтальных рамок в компактном режиме, приглушённые заголовки столбцов, плотный вывод статусов, группы модулей по состоянию. Подробные таблицы и JSON сохраняют детальные наблюдения.

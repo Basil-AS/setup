@@ -158,10 +158,35 @@ class TestProbes(unittest.TestCase):
         rows=[]
         p.run(2,[4],'','',3,{},rows.append,fixture=f)
         risk=[r for r in rows if r['kind']=='ip_reputation']
-        self.assertEqual(len(risk),2)
+        self.assertEqual(len(risk),3)
         self.assertEqual(risk[0]['error'],'provider_ip_mismatch')
-        self.assertEqual(risk[1]['score_direction'],'higher_risk')
-        self.assertEqual(risk[1]['reputation_score'],21)
+        self.assertEqual(risk[-1]['score_direction'],'higher_risk')
+        self.assertEqual(risk[-1]['reputation_score'],21)
+        self.assertEqual(risk[-1]['trust_score'],79)
+        f['ipnet/explicit_ip']={'code':200,'body':'{"ip":"8.8.8.8","score":83,"data_complete":false}'}
+        rows=[]
+        p.run(2,[4],'','',3,{},rows.append,fixture=f)
+        risk=[r for r in rows if r['kind']=='ip_reputation']
+        self.assertEqual(len(risk),2)
+        self.assertEqual(risk[-1]['trust_score'],83)
+        self.assertFalse(risk[-1]['reputation_complete'])
+    def test_notebooklm_redirect(self):
+        q=probe('notebooklm','web')
+        r=p.classify(q,4,200,'','',effective='https://notebooklm.google.com/?location=unsupported')
+        self.assertEqual(r['status'],'region_rejected')
+        self.assertIsNone(r['country'])
+        r=p.classify(q,4,200,'','',effective='https://accounts.google.com/v3/signin/identifier')
+        self.assertEqual(r['status'],'auth_required')
+    def test_hbo_country_cookie(self):
+        q=probe('max','country_cookie')
+        r=p.classify(q,4,302,'','Set-Cookie: countryCode=DE; Secure',effective=q.url)
+        self.assertEqual(r['country'],'DE')
+        self.assertIsNone(p.classify(q,4,302,'','Set-Cookie: language=DE; Secure',effective=q.url)['country'])
+    def test_country_context_no_cross_origin(self):
+        q=probe('aistudio','request_context')
+        self.assertEqual(p.classify(q,4,200,'{"requestCountry":"DE"}','',effective=q.url)['country'],'DE')
+        self.assertIsNone(p.classify(q,4,200,'{"requestCountry":"DE"}','',effective='https://accounts.google.com/')['country'])
+
     def test_native_error(self):
         # No external traffic: the reserved local port is deliberately not in use.
         try: http=p.NativeHTTP()
