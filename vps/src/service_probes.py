@@ -436,11 +436,18 @@ def extract(p,body,headers,effective=None):
                 val=match(r'<(?:div|span)[^>]*class=["\'][^"\']*\buU7dJb\b[^"\']*["\'][^>]*>\s*([^<>]+)',body)
 
         elif p.parser=='terms':
-            val=match(r'Country version:\s*([^<\n]{1,80})',body)
-            if val is None:
-                near=txt.partition('Country version:')[2].strip()
-                matches=[token for token,code in COUNTRIES.items() if len(token)>3 and near.casefold().startswith(token+' ')]
-                if matches: val=max(matches,key=len)
+            # Google may split the label and country into separate HTML nodes.
+            candidates=set()
+            for near in re.split(r'Country version:\s*',txt,flags=re.I)[1:]:
+                direct=country(near.strip())
+                if direct: candidates.add(direct); continue
+                names=[token for token in COUNTRIES if len(token)>3 and
+                       (near.casefold()==token or near.casefold().startswith(token+' '))]
+                if names: candidates.add(COUNTRIES[max(names,key=len)])
+                else:
+                    first=near.split(' ',1)[0].strip()
+                    if country(first): candidates.add(country(first))
+            val=next(iter(candidates)) if len(candidates)==1 else None
         elif p.parser=='serp':
             # Only explicit attribution, never locale or language.
             loc=match(r'([^<>]{1,100})</[^>]+>\s*[^<]{0,20}<[^>]+>\s*From your internet address',body)
@@ -527,6 +534,20 @@ def classify(p,family,code,body,headers,error=None,ms=None,effective=None,proxy=
             r.update(status='ip_observed',error=None,family_verified=observed_family==family)
         else: r['error']='observed_ip_unavailable'
         return r
+    # Keep provider flags independent of the region and numeric reputation score.
+    if code==200 and isinstance(obj,dict) and obj.get('success') is not False and not obj.get('error'):
+        traits={}
+        if p.service=='ipapi_is':
+            traits={name:obj[key] for name,key in (
+                ('hosting','is_datacenter'),('vpn','is_vpn'),('proxy','is_proxy'),
+                ('tor','is_tor'),('abuser','is_abuser'),('mobile','is_mobile'))
+                if type(obj.get(key)) is bool}
+        elif p.service=='ipquery':
+            traits={name:at(obj,'risk.'+key) for name,key in (
+                ('hosting','is_datacenter'),('vpn','is_vpn'),('proxy','is_proxy'),
+                ('tor','is_tor'),('abuser','is_abuser'))
+                if type(at(obj,'risk.'+key)) is bool}
+        if traits: r['ip_traits']=traits
     if p.kind=='ip_reputation':
         # No generic HTML or unvalidated values become a numeric score.
         if code!=200 or not isinstance(obj,dict) or obj.get('success') is False or obj.get('error'):

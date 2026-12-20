@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # VPS Audit: bounded, read-only-first Linux VPS inspection.
 set -u
-VERSION=0.7.0
+VERSION=0.8.0
 verbose=0; no_live=0; no_color=0; help_requested=0; started_seconds=$SECONDS
 original_locale="${LC_ALL:-${LC_MESSAGES:-${LANG:-C}}}"
 export LC_ALL=C
-mode=quick; json=; family_filter=; bind=; proxy=; browser=0; browser_dir=; lang=ru; iperf_target=
+mode=quick; json=; family_filter=; bind=; proxy=; browser=0; browser_dir=; lang=ru; iperf_target=; speedtest_region=
 services_level=auto; interactive=auto; color_choice=auto; argv_count=$#
 while [ "$#" -gt 0 ]; do
  x=$1; shift
@@ -23,6 +23,7 @@ while [ "$#" -gt 0 ]; do
  --proxy=*) proxy=$(printf %s "$x" | cut -d= -f2-);;
  --proxy) [ "$#" -gt 0 ] || exit 2; proxy=$1; shift;;
  --browser) browser=1;; --browser-dir=*) browser_dir=$(printf %s "$x" | cut -d= -f2-); browser=1;;
+ --speedtest=ru|--speedtest=world|--speedtest=all) speedtest_region=${x#*=};;
  --iperf=*) iperf_target=$(printf %s "$x" | cut -d= -f2-);;
  --no-color) no_color=1; color_choice=never;;
  --verbose|-v) verbose=1;;
@@ -46,7 +47,7 @@ if [ "$help_requested" = 1 ]; then
  else
   printf '%s\n' 'VPS Audit — VPS diagnostics' '  No args: interactive TTY; non-TTY defaults to quick.' '  Russian by default; --lang=en or --lang=auto select English or locale.' '  --verbose: detailed diagnostics; --no-live: disable live progress.'
  fi
- printf '%s\n' '  --quick | --standard | --full | --max' '  --interactive | --non-interactive' '  --services=basic|popular|all|none' '  --lang=ru|en|auto  --color=auto|always|never' '  -4/--ipv4 | -6/--ipv6 | --both  --json[=FILE]  --no-color' '  --interface=IFACE_OR_IP  --proxy=socks5h://HOST:PORT' '  --iperf=HOST:PORT  --browser [--browser-dir=PATH]' '  --version'
+ printf '%s\n' '  --quick | --standard | --full | --max' '  --interactive | --non-interactive' '  --services=basic|popular|all|none' '  --lang=ru|en|auto  --color=auto|always|never' '  -4/--ipv4 | -6/--ipv6 | --both  --json[=FILE]  --no-color' '  --interface=IFACE_OR_IP  --proxy=socks5h://HOST:PORT' '  --iperf=HOST:PORT  --browser [--browser-dir=PATH]' '  --speedtest=ru|world|all (Ookla CLI)' '  --version'
  exit 0
 fi
 has(){ command -v "$1" >/dev/null 2>&1; }
@@ -764,6 +765,7 @@ fi
 headr 01 'HARDWARE / HYPERVISOR'
 os=$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | tr -d '"' | head -1)
 cpu=$(sed -n 's/^model name[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -1)
+if [ -z "$cpu" ] && has lscpu; then cpu=$(lscpu 2>/dev/null | awk -F: '/^Model name:/{sub(/^ +/,"",$2);print $2;exit}'); fi
 virt=$(systemd-detect-virt 2>/dev/null || true)
 [ -n "$virt" ] || virt=unknown
 vcpu=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
@@ -791,7 +793,12 @@ rec cpu_flags_vector "$(cpu_group 'sse4_1 sse4_2 ssse3 avx avx2 avx512f asimd sv
 if has lscpu; then
  freq=$(lscpu 2>/dev/null | awk -F: '/^CPU max MHz:/{gsub(/^[ ]+/,"",$2);print $2;exit}')
  if [ -z "$freq" ]; then freq=$(lscpu 2>/dev/null | awk -F: '/^CPU MHz:/{gsub(/^[ ]+/,"",$2);print $2;exit}'); fi
- [ -n "$freq" ] && row 'Частота CPU (видимая)' "$freq $(say МГц MHz)"
+ if [ -n "$freq" ]; then row "$(say 'Частота CPU' 'CPU frequency')" "$freq $(say МГц MHz)"; rec cpu_frequency_mhz "$freq"; fi
+ while IFS=: read -r cache size; do
+  size=$(echo "$size" | xargs)
+  row "$cache" "$size"; rec "cpu_cache_${cache%% *}" "$size"
+ done < <(lscpu 2>/dev/null | grep -E '^L[123][id]? cache:')
+
 fi
 if has dmidecode && [ "$(id -u)" -eq 0 ]; then
  ddr=$(dmidecode -t 17 2>/dev/null | awk -F: '/^[[:space:]]*Type: (DDR[345]|LPDDR[345])/ {gsub(/^ +/,"",$2);print $2;exit}')
@@ -803,7 +810,8 @@ if [[ "$up" =~ ^[0-9]+$ ]]; then
  row 'Uptime' "$((up/86400)) $(say 'д' 'd') $((up%86400/3600)) $(say 'ч' 'h') $((up%3600/60)) $(say 'мин' 'min')"
 else row 'Uptime' unknown; fi
 row 'Architecture' "$(uname -m)"
-row 'Swap total' "$(awk '/SwapTotal:/ {printf "%.1f GiB", $2/1048576}' /proc/meminfo)"
+swap_usage=$(awk '/SwapTotal:/ {total=$2} /SwapFree:/ {free=$2} END {printf "%.1f / %.1f GiB",(total-free)/1048576,total/1048576}' /proc/meminfo)
+row "$(say 'Swap (занято / всего)' 'Swap (used / total)')" "$swap_usage"; rec swap_usage "$swap_usage"
 steal_pct=$(LC_ALL=C vmstat 1 2 2>/dev/null | awk 'NR==2 {for(i=1;i<=NF;i++) if($i=="st") col=i} NR>2 && col {v=$col} END {print v}' || true)
 if [[ "$steal_pct" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
  row 'CPU steal (sample)' "$steal_pct%"
@@ -823,7 +831,11 @@ if has lsblk; then
  done < <(lsblk -dn -o TYPE,NAME,SIZE,ROTA,MODEL 2>/dev/null | head -20)
 fi
 row "$(say 'Файловая система' 'Filesystem')" "$(df -hT / 2>/dev/null | tail -1 | awk '{printf "%s / %s", $2,$5}')"
-has free && row 'Доступно ОЗУ' "$(free -h | awk '/^Mem:/ {print $7}')"
+disk_usage=$(df -hP / 2>/dev/null | awk 'END {print $3 " / " $2 " (" $5 ")"}')
+row "$(say 'Корневой раздел (занято / всего)' 'Root filesystem (used / total)')" "$disk_usage"; rec root_usage "$disk_usage"
+mem_usage=$(awk '/MemTotal:/ {total=$2} /MemAvailable:/ {avail=$2} END {if(avail!="") printf "%.1f / %.1f GiB",(total-avail)/1048576,total/1048576}' /proc/meminfo)
+row "$(say 'ОЗУ (занято / всего)' 'RAM (used / total)')" "$mem_usage"; rec mem_usage "$mem_usage"
+
 if has ip && has ethtool; then
  nic=$(ip -4 route show default 2>/dev/null | awk 'NR==1 {for(i=1;i<=NF;i++) if($i=="dev"){print $(i+1);exit}}')
  if [ -n "$nic" ]; then
@@ -1196,22 +1208,144 @@ if has curl && profile_at_least_standard && [ "$services_level" != none ]; then
   done
   row 'Сетевые контрольные точки' "$healthy/$checked $(say "ожидаемых HTTP-ответов" "expected HTTP responses")"
 fi
+if [ -n "$speedtest_region" ]; then
+ ui_close
+ ui_heading "$(say 'Ookla / региональные узлы' 'Ookla / regional servers')"
+ ui_start IP 7 4 "$(say 'Узел' 'Server')" 26 12 "↓ Mbps" 12 7 "↑ Mbps" 12 7 "RTT ms" 9 6 "$(say 'Джиттер / потери' 'Jitter / loss')" 17 10
+ while IFS= read -r record; do
+  rec speedtest_json "$record"
+  IFS=$'\t' read -r fam server down up ping quality < <(python3 -c '
+import json,sys
+r=json.loads(sys.argv[1])
+def value(k): return str(r[k]) if r.get(k) is not None else "—"
+def clean(x): return " ".join(str(x).split())
+server=" · ".join(filter(None,[r.get("server"),r.get("city"),r.get("country")])) or ("#"+str(r["server_id"]) if r.get("server_id") else "Ookla")
+if r["status"]!="measured": server+=" · "+r["error"]
+print("\t".join(["IPv"+str(r["ip_version"]) if r.get("ip_version") else "—",clean(server),value("download_mbps"),value("upload_mbps"),value("ping_ms"),value("jitter_ms")+" ms / "+value("packet_loss_pct")+"%"]))
+' "$record")
+  ui_cells "$fam" "" "$server" "" "$down" "" "$up" "" "$ping" "" "$quality" ""
+ done < <(python3 - "$speedtest_region" "${families[*]}" "$bind" "$proxy" "$((1-no_live))" <<'PYSPEED'
+# BEGIN GENERATED SPEEDTEST PROBE
+"""Optional, sequential measurements with an already installed Ookla CLI."""
+import ipaddress
+import json
+import math
+import subprocess
+import sys
+import shutil
+
+# Public server IDs from regional benchmark references; operators may change.
+RU = (1907, 2699, 4744, 2660, 6389, 6616, 1325)
+WORLD = (64420, 61933, 41423, 32155, 13623, 48463)
+
+def call(args, timeout):
+    return subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True,
+                          text=True, timeout=timeout, check=False)
+
+def source_address(family):
+    target = '1.1.1.1' if family == 4 else '2606:4700:4700::1111'
+    try:
+        result = call(['ip', '-j', '-'+str(family), 'route', 'get', target], 5)
+        route = json.loads(result.stdout)[0]
+        address = ipaddress.ip_address(route.get('prefsrc') or route.get('src'))
+        return str(address) if address.version == family else None
+    except (OSError, ValueError, TypeError, IndexError, KeyError, subprocess.TimeoutExpired):
+        return None
+
+def metric(value, factor=1):
+    if type(value) not in (int,float) or not math.isfinite(value) or value < 0:
+        return None
+    return round(value*factor, 2)
+
+def parse_result(raw, server_id, family):
+    item = json.loads(raw)
+    server = item['server']
+    interface = item['interface']
+    if str(server['id']) != str(server_id):
+        raise ValueError('server_mismatch')
+    if ipaddress.ip_address(interface['externalIp']).version != family:
+        raise ValueError('family_mismatch')
+    result = dict(status='measured', server_id=server_id, ip_version=family,
+                  server=str(server.get('name') or ''), city=str(server.get('location') or ''),
+                  country=str(server.get('country') or ''),
+                  download_mbps=metric(item.get('download',{}).get('bandwidth'),8/1e6),
+                  upload_mbps=metric(item.get('upload',{}).get('bandwidth'),8/1e6),
+                  ping_ms=metric(item.get('ping',{}).get('latency')),
+                  jitter_ms=metric(item.get('ping',{}).get('jitter')),
+                  packet_loss_pct=metric(item.get('packetLoss')))
+    if result['download_mbps'] is None or result['upload_mbps'] is None:
+        raise ValueError('missing_measurement')
+    if result['packet_loss_pct'] is not None and result['packet_loss_pct'] > 100:
+        result['packet_loss_pct']=None
+    return result
+
+def run(region, families, bind='', proxy='', progress=False):
+    if bind or proxy:
+        yield dict(status='skipped',error='custom_route_not_supported')
+        return
+    cli=shutil.which('speedtest')
+    try:
+        version=call([cli,'--version'],5) if cli else None
+    except (OSError, subprocess.TimeoutExpired):
+        version=None
+    if not version or version.returncode or 'Ookla' not in version.stdout:
+        yield dict(status='skipped',error='ookla_cli_required')
+        return
+    ids=RU if region=='ru' else WORLD if region=='world' else RU+WORLD
+    for family in families:
+        address=source_address(family)
+        if not address:
+            yield dict(status='skipped',ip_version=family,error='no_source_address')
+            continue
+        for server_id in ids:
+            base=dict(server_id=server_id,ip_version=family)
+            if progress:
+                print(f'Ookla · IPv{family} · #{server_id}',file=sys.stderr,flush=True)
+            try:
+                response=call([cli,'--format=json','--progress=no',
+                               '--server-id='+str(server_id),'--ip='+address],60)
+                if response.returncode:
+                    # Never accept terms on behalf of the user or expose raw output.
+                    error='cli_failed'
+                    if 'license' in (response.stdout+response.stderr).lower() or 'gdpr' in (response.stdout+response.stderr).lower():
+                        error='license_or_consent_required'
+                    yield dict(base,status='unknown',error=error)
+                    if error=='license_or_consent_required': return
+                    continue
+                yield parse_result(response.stdout,server_id,family)
+            except subprocess.TimeoutExpired:
+                yield dict(base,status='unknown',error='timeout')
+            except (OSError,ValueError,TypeError,KeyError,AttributeError):
+                yield dict(base,status='unknown',error='invalid_result')
+
+if __name__=='__main__':
+    for record in run(sys.argv[1],list(map(int,sys.argv[2].split())),sys.argv[3],sys.argv[4],len(sys.argv)>5 and sys.argv[5]=='1' and sys.stderr.isatty()):
+        print(json.dumps(record,ensure_ascii=True),flush=True)
+# END GENERATED SPEEDTEST PROBE
+PYSPEED
+ )
+ ui_close
+fi
 headr 07 'IP REPUTATION / SERVICES'
 if [ -n "$proxy" ]; then row Proxy "SOCKS5: target IP family may be selected by proxy"; rec proxy_family "unverified"; fi
 if [ -n "$bind" ]; then row Interface "selected (local routing must support binding)"; fi
 ui_close
-if profile_heavy && has getent && selected 4 && [ -z "$proxy" ]; then
+if profile_heavy && has dig && selected 4 && [ -z "$proxy" ] && [ -z "$bind" ]; then
  addr=$(ipcheck 4)
  if valid 4 "$addr"; then
   reverse=$(awk -F. '{print $4"."$3"."$2"."$1}' <<< "$addr")
   for zone in zen.spamhaus.org bl.spamcop.net; do
-   answer=$(getent ahostsv4 "$reverse.$zone" 2>/dev/null | awk '{print $1}' | sort -u | paste -sd, -)
+   reply=$(dig "$reverse.$zone" A +time=2 +tries=1 +noall +comments +answer 2>/dev/null || true)
+   dns_status=$(sed -n 's/.*status: \([A-Z]*\),.*/\1/p' <<< "$reply" | head -1)
+   answer=$(awk '$4=="A" {print $5}' <<< "$reply" | sort -u | paste -sd, -)
    verdict=unknown
    if [[ "$answer" == *127.255.255.* ]]; then verdict=resolver_error
-   elif [[ "$answer" == 127.0.0.* ]]; then verdict=listed
+   elif [ "$dns_status" = NXDOMAIN ]; then verdict=not_listed_in_reply
+   elif [ "$dns_status" = NOERROR ] && [[ "$answer" == 127.0.0.* ]]; then verdict=listed
+   elif [ "$dns_status" = SERVFAIL ] || [ "$dns_status" = REFUSED ]; then verdict=resolver_error
    fi
    row "DNSBL $zone" "$verdict (${answer:-no DNS answer})"
-   rec "dnsbl_$zone" "$verdict:$answer"
+   rec "dnsbl_$zone" "$verdict:$answer:$dns_status"
   done
  fi
 fi
@@ -1666,11 +1800,18 @@ def extract(p,body,headers,effective=None):
                 val=match(r'<(?:div|span)[^>]*class=["\'][^"\']*\buU7dJb\b[^"\']*["\'][^>]*>\s*([^<>]+)',body)
 
         elif p.parser=='terms':
-            val=match(r'Country version:\s*([^<\n]{1,80})',body)
-            if val is None:
-                near=txt.partition('Country version:')[2].strip()
-                matches=[token for token,code in COUNTRIES.items() if len(token)>3 and near.casefold().startswith(token+' ')]
-                if matches: val=max(matches,key=len)
+            # Google may split the label and country into separate HTML nodes.
+            candidates=set()
+            for near in re.split(r'Country version:\s*',txt,flags=re.I)[1:]:
+                direct=country(near.strip())
+                if direct: candidates.add(direct); continue
+                names=[token for token in COUNTRIES if len(token)>3 and
+                       (near.casefold()==token or near.casefold().startswith(token+' '))]
+                if names: candidates.add(COUNTRIES[max(names,key=len)])
+                else:
+                    first=near.split(' ',1)[0].strip()
+                    if country(first): candidates.add(country(first))
+            val=next(iter(candidates)) if len(candidates)==1 else None
         elif p.parser=='serp':
             # Only explicit attribution, never locale or language.
             loc=match(r'([^<>]{1,100})</[^>]+>\s*[^<]{0,20}<[^>]+>\s*From your internet address',body)
@@ -1757,6 +1898,20 @@ def classify(p,family,code,body,headers,error=None,ms=None,effective=None,proxy=
             r.update(status='ip_observed',error=None,family_verified=observed_family==family)
         else: r['error']='observed_ip_unavailable'
         return r
+    # Keep provider flags independent of the region and numeric reputation score.
+    if code==200 and isinstance(obj,dict) and obj.get('success') is not False and not obj.get('error'):
+        traits={}
+        if p.service=='ipapi_is':
+            traits={name:obj[key] for name,key in (
+                ('hosting','is_datacenter'),('vpn','is_vpn'),('proxy','is_proxy'),
+                ('tor','is_tor'),('abuser','is_abuser'),('mobile','is_mobile'))
+                if type(obj.get(key)) is bool}
+        elif p.service=='ipquery':
+            traits={name:at(obj,'risk.'+key) for name,key in (
+                ('hosting','is_datacenter'),('vpn','is_vpn'),('proxy','is_proxy'),
+                ('tor','is_tor'),('abuser','is_abuser'))
+                if type(at(obj,'risk.'+key)) is bool}
+        if traits: r['ip_traits']=traits
     if p.kind=='ip_reputation':
         # No generic HTML or unvalidated values become a numeric score.
         if code!=200 or not isinstance(obj,dict) or obj.get('success') is False or obj.get('error'):
@@ -2138,17 +2293,24 @@ def view(rows):
   elif 'marker_unavailable' in reasons: why='' if verbose!='1' else tr('нет региона','no region')
   else: why=''
   value='—'+(' '+why if why else '')+suffix
+ traits={}
+ for r in rows:
+  for key,val in r.get('ip_traits',{}).items():
+   traits.setdefault(key,set()).add(val)
+ if traits:
+  value+=' · '+', '.join(k+(' +' if v=={True} else ' −' if v=={False} else ' ?') for k,v in sorted(traits.items()))
  if availability:
   states={r['status'] for r in availability}
   if verbose!='1':
    codes=sorted({str(r['http_status']) for r in availability if r['http_status']})
    if 'region_rejected' in states: outcome='✕ '+tr('регион','region')
-   elif 'auth_required' in states: outcome='401' if any(r['http_status']==401 for r in availability) else tr('вход','sign-in')
-   elif 'http_reachable' in states: outcome=str(next(r['http_status'] for r in availability if r['status']=='http_reachable'))
-   else: outcome='/'.join(codes)
+   elif 'auth_required' in states: outcome=tr('вход','sign-in')
+   elif 'http_reachable' in states: outcome=tr('HTTP доступен','HTTP reachable')
+   elif 'challenge' in {r.get('error') for r in availability}: outcome=tr('защита','challenge')
+   else: outcome=''
    if not (countries or edge or market):
     if outcome:value+=' · '+outcome
-   elif outcome and outcome!='200':value+=' · '+outcome
+   elif 'region_rejected' in states: value+=' · '+outcome
    return value.replace('\t',' ').replace('\n',' ')
   if 'region_rejected' in states:
    outcome='✕ '+tr('регион','region')
@@ -2412,6 +2574,9 @@ with open(sys.argv[1]) as f:
   fields=line.rstrip('\n').split('\t',2)
   if len(fields)!=3: continue
   k,v,checked=fields
+  if k=='speedtest_json':
+   r=json.loads(v);r.update(id='speedtest',source='Ookla CLI',checked_at_utc=checked,reason=r.get('error'))
+   checks.append(r);data.setdefault('speedtest',[]).append(r);continue
   if k=='probe_json':
    r=json.loads(v)
    r.update(id=r['kind'],reason=r['error'],value=r['country'] or r['node'] or (r['observed_ip'] if r['kind']=='egress' else None))
@@ -2458,7 +2623,7 @@ with open(sys.argv[1]) as f:
   checks.append(check)
 obj={
  'schema_version':2,
- 'tool':{'name':'VPS Audit','version':'0.6.0'},
+ 'tool':{'name':'VPS Audit','version':'0.8.0'},
  'generated_at_utc':datetime.now(timezone.utc).isoformat(),
  'profile':sys.argv[3],
  'results':data,
