@@ -68,9 +68,8 @@ def line(width=None):
 
 def section(title):
     print()
-    for chunk in wrap_cell("  ━━  "+tr(title),WIDTH):
+    for chunk in wrap_cell("▌ "+tr(title),WIDTH):
         print(paint(chunk, "1;36"))
-    line()
 
 class Table:
     """Fixed columns with terminal-width-aware wrapping; ANSI applied after padding."""
@@ -80,6 +79,8 @@ class Table:
         if not headers or len(headers)!=len(ideal) or len(headers)!=len(minimum) or any(m<1 or i<m for i,m in zip(ideal,minimum)):
             raise ValueError("Invalid table geometry")
         self.widths = list(ideal)
+        if compact and len(headers)==2 and headers[0] in ("Параметр","Parameter"):
+            self.widths[0]=max(minimum[0],min(24,self.widths[0]))
         self.right = set(right)
         self.limit = WIDTH if width is None else width
         self.compact=compact
@@ -90,7 +91,7 @@ class Table:
         while not self.vertical and sum(self.widths)+sep_width > self.limit:
             pos = max(range(len(headers)), key=lambda i:self.widths[i]-minimum[i])
             self.widths[pos] -= 1
-        if not self.vertical:
+        if not self.vertical and not self.compact:
             extra = self.limit - sum(self.widths)-sep_width
             flexible = max(range(len(headers)),key=lambda i:ideal[i])
             self.widths[flexible] += extra
@@ -100,14 +101,14 @@ class Table:
         if not self.vertical:
             if self.compact:
                 if left=="├":
-                    line(self.total)
+                    return
             else:
                 print(paint(left+middle.join("─"*(w+2) for w in self.widths)+right, "90"), flush=True)
 
     def start(self):
         if not self.vertical and not self.key_value:
             self.rule("┌","┬","┐")
-            self.row([(h,"1;36") for h in self.headers])
+            self.row([(h,"1;90" if self.compact else "1;36") for h in self.headers])
             self.rule()
 
     def render(self, cells):
@@ -117,6 +118,7 @@ class Table:
         if self.compact and self.key_value:
             label, value=values[0][0], values[1][0]
             color=values[1][1]
+            values[0]=(label,"90")
             if (self.vertical or visible_width(label)>self.widths[0]
                     or any(visible_width(token)>self.widths[1] for token in value.split())):
                 return record_field(label,value,self.limit,color)

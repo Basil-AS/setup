@@ -30,7 +30,7 @@ import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 
-VERSION = "2.5.0"
+VERSION = "2.6.0"
 LANGUAGE = "ru"
 PROFILES = {"quick":"Быстрый", "standard":"Обычный", "full":"Полный", "max":"Максимальный"}
 PROFILE_COLORS = {"quick":"32","standard":"36","full":"35","max":"33"}
@@ -216,9 +216,8 @@ def line(width=None):
 
 def section(title):
     print()
-    for chunk in wrap_cell("  ━━  "+tr(title),WIDTH):
+    for chunk in wrap_cell("▌ "+tr(title),WIDTH):
         print(paint(chunk, "1;36"))
-    line()
 
 class Table:
     """Fixed columns with terminal-width-aware wrapping; ANSI applied after padding."""
@@ -228,6 +227,8 @@ class Table:
         if not headers or len(headers)!=len(ideal) or len(headers)!=len(minimum) or any(m<1 or i<m for i,m in zip(ideal,minimum)):
             raise ValueError("Invalid table geometry")
         self.widths = list(ideal)
+        if compact and len(headers)==2 and headers[0] in ("Параметр","Parameter"):
+            self.widths[0]=max(minimum[0],min(24,self.widths[0]))
         self.right = set(right)
         self.limit = WIDTH if width is None else width
         self.compact=compact
@@ -238,7 +239,7 @@ class Table:
         while not self.vertical and sum(self.widths)+sep_width > self.limit:
             pos = max(range(len(headers)), key=lambda i:self.widths[i]-minimum[i])
             self.widths[pos] -= 1
-        if not self.vertical:
+        if not self.vertical and not self.compact:
             extra = self.limit - sum(self.widths)-sep_width
             flexible = max(range(len(headers)),key=lambda i:ideal[i])
             self.widths[flexible] += extra
@@ -248,14 +249,14 @@ class Table:
         if not self.vertical:
             if self.compact:
                 if left=="├":
-                    line(self.total)
+                    return
             else:
                 print(paint(left+middle.join("─"*(w+2) for w in self.widths)+right, "90"), flush=True)
 
     def start(self):
         if not self.vertical and not self.key_value:
             self.rule("┌","┬","┐")
-            self.row([(h,"1;36") for h in self.headers])
+            self.row([(h,"1;90" if self.compact else "1;36") for h in self.headers])
             self.rule()
 
     def render(self, cells):
@@ -265,6 +266,7 @@ class Table:
         if self.compact and self.key_value:
             label, value=values[0][0], values[1][0]
             color=values[1][1]
+            values[0]=(label,"90")
             if (self.vertical or visible_width(label)>self.widths[0]
                     or any(visible_width(token)>self.widths[1] for token in value.split())):
                 return record_field(label,value,self.limit,color)
@@ -846,9 +848,9 @@ def interactive_menu(terminal,info=None,client_available=True):
                         short_note(label+"  ·  "+detail,"39")
                 short_note("ICMP  ·  "+("выключен" if a.no_ping else "после измерений")+"  |  Отчёт  ·  "+(a.out or "только экран"),"90")
                 if not a.precheck:
-                    short_note("TCP без ограничения скорости. Дуплекс нагружает оба направления одновременно; раздельные замеры лучше отражают отдельные максимумы.","33")
+                    short_note("TCP без ограничения · ↕ дуплекс.","33")
                     short_note(f"Ориентир трафика: {human_bytes(traffic_estimate(tasks,a))} при 1 Гбит/с в каждом TCP-направлении + заданный UDP. Фактический объём зависит от скорости.","90")
-                    short_note("Время DNS, ICMP, подключения и ожидания BUSY не включено.","90")
+                    short_note("Без DNS, ICMP и BUSY.","90")
                 confirm=menu.choose("ЗАПУСК",["Начать тестирование","Изменить параметры","Вернуться к географии","Отмена"])
                 if confirm==1:
                     return a
@@ -1519,11 +1521,11 @@ def compact_report(rows,endpoints,a):
         t.row([label,u,d,detail])
     if t:t.finish()
     if not check:
-        short_note(localize("↕ одновременно; ↑↓ раздельно. Повторы и UDP: ↑/↓; — нет данных.",
-                            "↕ simultaneous; ↑↓ separate. Retransmits and UDP: ↑/↓; — no data."),"90")
+        short_note(localize("↕ дуплекс · ↑↓ раздельно · — нет данных",
+                            "↕ duplex · ↑↓ separate · — no data"),"90")
     if has_ping:
-        short_note(localize("ICMP: RTT в мс / потери %. Нет ответа ICMP ≠ нет iPerf3.",
-                            "ICMP: RTT in ms / loss %. No ICMP reply ≠ no iPerf3."),"90")
+        short_note(localize("ICMP: RTT / потери",
+                            "ICMP: RTT / loss"),"90")
     if geo_used:
         sources=sorted({e[k] for e in endpoints for k in ("geo_source","asn_source") if e.get(k)})
         short_note(localize("Город узла — каталог; геолокация IP/ASN — ","Node city = catalog; IP geolocation/ASN = ")+", ".join(sources)+localize(". Не подтверждает физический PoP.", ". Not proof of physical PoP."),"90")
@@ -1601,7 +1603,7 @@ def compact_summary(rows,elapsed,a):
     parts.extend(status_cell(k)[0]+": "+str(v) for k,v in counts.items() if k!="OK")
     short_note(" · ".join(parts),"1;32" if len(good)==len(rows) else "1;33")
     if any((r.get(d+"_retransmits") or 0)>0 for r in good for d in ("upload","download")):
-        short_note(localize("TCP-повторы — счётчики отправителей, не процент потерь. Сравните с P1.",
+        short_note(localize("TCP-повторы: счётчик отправителя.",
                             "TCP retransmits are sender counters, not packet-loss %. Compare with P1."),"90")
     if len(good)!=len(rows):
         short_note(localize("Причины и полные метрики: --verbose или --out КАТАЛОГ.","Details and raw metrics: --verbose or --out DIR."),"90")
@@ -1721,23 +1723,22 @@ def summarize(rows, endpoints, elapsed, a):
     metrics += [("Повторные попытки",str(sum(max(0,r.get("attempts",0)-1) for r in rows))),("Время",duration(elapsed))]
     key_value_table(metrics)
     if ret and sum(ret)>0:
-        short_note("TCP-повторы не равны потерям пакетов; сравните результаты с одним потоком.","33")
+        short_note("TCP-повторы: счётчик отправителя.","33")
     if any(r["status"]!="OK" for r in rows):
         short_note("Неуспешные замеры исключены из статистики. См. статусы и журналы.","33")
     print()
 
 def key_value_table(items):
-    t = Table(["Параметр","Значение"],[27,min(78,max(20,WIDTH-30))],[14,12])
+    t = Table(["Параметр","Значение"],[27,min(78,max(20,WIDTH-30))],[14,12],compact=True)
     t.start()
     for key,value in items:
         t.row([tr(key),(tr(value[0]),value[1]) if isinstance(value,tuple) else tr(value)])
     t.finish()
 
 def title_banner():
-    title = f"MTS  /  iPerf3  •  v{VERSION}" if LANGUAGE=="en" else f"МТС  /  iPerf3  •  v{VERSION}"
+    title = f"▰ MTS iPerf  v{VERSION}" if LANGUAGE=="en" else f"▰ МТС iPerf  v{VERSION}"
     for chunk in wrap_cell("  "+title,WIDTH):
         print(paint(chunk,"1;36"),flush=True)
-    print(paint("  "+"━"*max(1,min(60,WIDTH-4)),"36"),flush=True)
 
 def settings_table(a,servers,count):
     items = [

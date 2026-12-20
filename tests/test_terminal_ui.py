@@ -30,6 +30,11 @@ class TerminalUITest(unittest.TestCase):
             self.assertEqual(result.count(ip),2)
             self.assertNotIn("│",result)
             self.assertTrue(all(ui.visible_width(line)<=width for line in result.splitlines()))
+    def test_compact_does_not_stretch_sparse_columns(self):
+        t=ui.Table(['Сервис','IPv4'],[23,19],[14,10],width=159,compact=True)
+        self.assertLess(t.total,60)
+        result=t.render(['ChatGPT','✓ DE'])[0]
+        self.assertLess(result.index('✓'),30)
     def test_record_field_full_width(self):
         ip="2001:db8:ffff:ffff:ffff:ffff:ffff:ffff"
         self.assertIn(ip,"\n".join(ui.record_field("Adr / DNS",ip,len(ip))))

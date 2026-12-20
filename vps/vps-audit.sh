@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # VPS Audit: bounded, read-only-first Linux VPS inspection.
 set -u
-VERSION=0.6.0
+VERSION=0.7.0
 verbose=0; no_live=0; no_color=0; help_requested=0; started_seconds=$SECONDS
 original_locale="${LC_ALL:-${LC_MESSAGES:-${LANG:-C}}}"
 export LC_ALL=C
@@ -238,7 +238,7 @@ ui_note(){
   ui_chunk "$value" "$width"
   if (( ${#CHUNK}<${#value} )) && [[ "$CHUNK" == *" "* ]] && [[ "${value:${#CHUNK}:1}" != " " && "$CHUNK" != *" " ]]; then
    local candidate="${CHUNK% *}"
-   if (( ${#candidate}>=width/2 )); then CHUNK=$candidate; fi
+   if [ -n "$candidate" ]; then CHUNK=$candidate; fi
   fi
   printf '  %s%s%s\n' "${2:-}" "$CHUNK" "$R"
   value=${value:${#CHUNK}}
@@ -346,9 +346,8 @@ def line(width=None):
 
 def section(title):
     print()
-    for chunk in wrap_cell("  ━━  "+tr(title),WIDTH):
+    for chunk in wrap_cell("▌ "+tr(title),WIDTH):
         print(paint(chunk, "1;36"))
-    line()
 
 class Table:
     """Fixed columns with terminal-width-aware wrapping; ANSI applied after padding."""
@@ -358,6 +357,8 @@ class Table:
         if not headers or len(headers)!=len(ideal) or len(headers)!=len(minimum) or any(m<1 or i<m for i,m in zip(ideal,minimum)):
             raise ValueError("Invalid table geometry")
         self.widths = list(ideal)
+        if compact and len(headers)==2 and headers[0] in ("Параметр","Parameter"):
+            self.widths[0]=max(minimum[0],min(24,self.widths[0]))
         self.right = set(right)
         self.limit = WIDTH if width is None else width
         self.compact=compact
@@ -368,7 +369,7 @@ class Table:
         while not self.vertical and sum(self.widths)+sep_width > self.limit:
             pos = max(range(len(headers)), key=lambda i:self.widths[i]-minimum[i])
             self.widths[pos] -= 1
-        if not self.vertical:
+        if not self.vertical and not self.compact:
             extra = self.limit - sum(self.widths)-sep_width
             flexible = max(range(len(headers)),key=lambda i:ideal[i])
             self.widths[flexible] += extra
@@ -378,14 +379,14 @@ class Table:
         if not self.vertical:
             if self.compact:
                 if left=="├":
-                    line(self.total)
+                    return
             else:
                 print(paint(left+middle.join("─"*(w+2) for w in self.widths)+right, "90"), flush=True)
 
     def start(self):
         if not self.vertical and not self.key_value:
             self.rule("┌","┬","┐")
-            self.row([(h,"1;36") for h in self.headers])
+            self.row([(h,"1;90" if self.compact else "1;36") for h in self.headers])
             self.rule()
 
     def render(self, cells):
@@ -395,6 +396,7 @@ class Table:
         if self.compact and self.key_value:
             label, value=values[0][0], values[1][0]
             color=values[1][1]
+            values[0]=(label,"90")
             if (self.vertical or visible_width(label)>self.widths[0]
                     or any(visible_width(token)>self.widths[1] for token in value.split())):
                 return record_field(label,value,self.limit,color)
@@ -477,15 +479,12 @@ ui_kv(){
  [ "$ui_table" -eq 1 ] || ui_start "$(say 'Параметр' 'Parameter')" 30 14 "$(say 'Значение' 'Value')" 48 12
 }
 ui_banner(){
- printf '%s  VPS  /  Audit  •  v%s%s\n' "$CY" "$VERSION" "$R"
- local n=$((UI_COLS-4)); ((n>60)) && n=60
- printf '  %s%s%s\n' "$CN" "$(ui_repeat '━' "$n")" "$R"
+ printf '%s▰ VPS Audit%s  %sv%s%s\n' "$CY" "$R" "$DM" "$VERSION" "$R"
 }
 ui_heading(){
  ui_close
  printf '\n'
- ui_note "━━  $1" "$CY"
- printf '%s%s%s\n' "$DM" "$(ui_repeat '─' "$UI_COLS")" "$R"
+ ui_note "▌ $1" "$CY"
 }
 headr(){
  local n=$1 title=$2
@@ -516,6 +515,18 @@ ui_inventory(){
  # 2 or 3 item/status pairs on a single row; all original statuses stay in JSON.
  local kind=$1 names=$2 m status args=() n=1 i headers=()
  ui_close
+ if [ "$verbose" = 0 ]; then
+  local loaded="" ready="" absent=""
+  for m in $names; do
+   if [ "$kind" = module ]; then status=$(mod "$m"); else if has "$m"; then status=available; else status=not_detected; fi; fi
+   rec "${kind}_$m" "$status"
+   case "$status" in loaded|enabled) loaded+=" $m";; available) ready+=" $m";; *) absent+=" $m";; esac
+  done
+  [ -z "$loaded" ] || ui_note "✓ ${loaded# }" "$GN"
+  [ -z "$ready" ] || ui_note "○ ${ready# }" "$CN"
+  [ -z "$absent" ] || ui_note "— ${absent# }" "$DM"
+  return 0
+ fi
  ((UI_COLS>=75)) && n=2
  ((UI_COLS>=106)) && n=3
  for ((i=0;i<n;i++)); do headers+=("$(say "$([ "$kind" = module ] && echo 'Модуль' || echo 'Утилита')" "$([ "$kind" = module ] && echo 'Module' || echo 'Tool')")" 23 14 "$(say 'Статус' 'Status')" 7 6); done
@@ -823,7 +834,6 @@ if has ip && has ethtool; then
  fi
 fi
 ui_close
-ui_note "$(say 'QEMU/VirtIO и ROTA не подтверждают физический HDD/SSD.' 'QEMU/VirtIO and ROTA do not identify the physical HDD/SSD.')" "$DM"
 if profile_heavy; then
  if has fio && has jq; then
   available_kib=$(df -Pk /var/tmp 2>/dev/null | awk 'END {print $4}')
@@ -837,7 +847,7 @@ if profile_heavy; then
    row 'Disk 4K randrw 70/30' "$disk"; rec disk "$disk"
   fi
  else row 'Disk benchmark' 'fio/jq missing'; fi
-else ui_note "$(say 'Тест диска доступен в --full и --max.' 'Disk benchmark is available with --full and --max.')" "$DM"; fi
+fi
 headr 03 'VPN / KERNEL FEATURES'
 ui_note "$(say '✓ загружен · ○ доступен · — не обнаружен' '✓ loaded · ○ available · — not detected')" "$DM"
 ui_inventory module 'wireguard amneziawg tun udp_tunnel ip6_udp_tunnel chacha20poly1305 libchacha20poly1305 nf_tables nf_conntrack nf_nat nf_tproxy_ipv4 nf_tproxy_ipv6 xt_TPROXY xt_socket xt_MASQUERADE tcp_bbr sch_fq sch_cake tls xfrm_user af_key esp4 esp6 ah4 ah6 ip6_tunnel ip_tunnel sit vxlan ip_set br_netfilter veth'
@@ -912,7 +922,6 @@ for algo in aes-128-gcm aes-256-gcm chacha20-poly1305; do
 done
 if ! profile_heavy && [ "$verbose" = 0 ]; then
  ui_close
- ui_note "$(say 'CPU и криптографические бенчмарки доступны в --full и --max.' 'CPU and crypto benchmarks are available with --full and --max.')" "$DM"
 fi
 if profile_heavy && has sysbench; then
  cpu_threads=(1); [ "$vcpu" != 1 ] && cpu_threads+=("$vcpu")
@@ -1084,7 +1093,6 @@ if profile_at_least_standard && has dig && [ -z "$proxy" ]; then
   done
  done
  ui_close
- ui_note "$(say 'Отсутствие или неожиданный ответ не доказывают подмену DNS.' 'Absent or unexpected answers do not prove DNS interception.')" "$DM"
 fi
 if profile_heavy && has curl; then
  declare -A dl=() ul=()
@@ -1127,7 +1135,7 @@ if profile_heavy && has curl; then
   ui_cells "IPv$fam" "" "$upload" "$up_color" "$download" "$down_color" "$up_mib MiB / $((dl_bytes/1000000)) MB" ""
  done
  ui_close
-else ui_note "$(say 'Тест скорости доступен в --full и --max.' 'Throughput test is available with --full and --max.')" "$DM"; fi
+fi
 if [ -n "$iperf_target" ]; then
  if ! profile_heavy; then
   row iperf3 'skipped (--full)'
@@ -1186,13 +1194,12 @@ if has curl && profile_at_least_standard && [ "$services_level" != none ]; then
     rec "connectivity_$fam" "$name:$response:$outcome"
    done
   done
-  row 'Сетевые контрольные точки' "$healthy/$checked $(say "HTTP-ответов совпали с ожидаемыми (не доказательство доступа)" "expected HTTP responses (not proof of access)")"
+  row 'Сетевые контрольные точки' "$healthy/$checked $(say "ожидаемых HTTP-ответов" "expected HTTP responses")"
 fi
 headr 07 'IP REPUTATION / SERVICES'
 if [ -n "$proxy" ]; then row Proxy "SOCKS5: target IP family may be selected by proxy"; rec proxy_family "unverified"; fi
 if [ -n "$bind" ]; then row Interface "selected (local routing must support binding)"; fi
 ui_close
-ui_note "$(say 'Репутация: глобальный рейтинг не рассчитывается.' 'Reputation: no global score is calculated.')" "$DM"
 if profile_heavy && has getent && selected 4 && [ -z "$proxy" ]; then
  addr=$(ipcheck 4)
  if valid 4 "$addr"; then
@@ -1234,7 +1241,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, replace
 from html.parser import HTMLParser
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import urlsplit, urlunsplit, parse_qs
 
 # Generated ISO 3166-1 pairs and English names, not a GeoIP database.
 ISO_DATA = [('AW', 'ABW', 'Aruba'), ('AF', 'AFG', 'Afghanistan', 'Islamic Republic of Afghanistan'), ('AO', 'AGO', 'Angola', 'Republic of Angola'), ('AI', 'AIA', 'Anguilla'), ('AX', 'ALA', 'Åland Islands'), ('AL', 'ALB', 'Albania', 'Republic of Albania'), ('AD', 'AND', 'Andorra', 'Principality of Andorra'), ('AE', 'ARE', 'United Arab Emirates'), ('AR', 'ARG', 'Argentina', 'Argentine Republic'), ('AM', 'ARM', 'Armenia', 'Republic of Armenia'), ('AS', 'ASM', 'American Samoa'), ('AQ', 'ATA', 'Antarctica'), ('TF', 'ATF', 'French Southern Territories'), ('AG', 'ATG', 'Antigua and Barbuda'), ('AU', 'AUS', 'Australia'), ('AT', 'AUT', 'Austria', 'Republic of Austria'), ('AZ', 'AZE', 'Azerbaijan', 'Republic of Azerbaijan'), ('BI', 'BDI', 'Burundi', 'Republic of Burundi'), ('BE', 'BEL', 'Belgium', 'Kingdom of Belgium'), ('BJ', 'BEN', 'Benin', 'Republic of Benin'), ('BQ', 'BES', 'Bonaire, Sint Eustatius and Saba'), ('BF', 'BFA', 'Burkina Faso'), ('BD', 'BGD', 'Bangladesh', "People's Republic of Bangladesh"), ('BG', 'BGR', 'Bulgaria', 'Republic of Bulgaria'), ('BH', 'BHR', 'Bahrain', 'Kingdom of Bahrain'), ('BS', 'BHS', 'Bahamas', 'Commonwealth of the Bahamas'), ('BA', 'BIH', 'Bosnia and Herzegovina', 'Republic of Bosnia and Herzegovina'), ('BL', 'BLM', 'Saint Barthélemy'), ('BY', 'BLR', 'Belarus', 'Republic of Belarus'), ('BZ', 'BLZ', 'Belize'), ('BM', 'BMU', 'Bermuda'), ('BO', 'BOL', 'Bolivia, Plurinational State of', 'Bolivia', 'Plurinational State of Bolivia'), ('BR', 'BRA', 'Brazil', 'Federative Republic of Brazil'), ('BB', 'BRB', 'Barbados'), ('BN', 'BRN', 'Brunei Darussalam'), ('BT', 'BTN', 'Bhutan', 'Kingdom of Bhutan'), ('BV', 'BVT', 'Bouvet Island'), ('BW', 'BWA', 'Botswana', 'Republic of Botswana'), ('CF', 'CAF', 'Central African Republic'), ('CA', 'CAN', 'Canada'), ('CC', 'CCK', 'Cocos (Keeling) Islands'), ('CH', 'CHE', 'Switzerland', 'Swiss Confederation'), ('CL', 'CHL', 'Chile', 'Republic of Chile'), ('CN', 'CHN', 'China', "People's Republic of China"), ('CI', 'CIV', "Côte d'Ivoire", "Republic of Côte d'Ivoire"), ('CM', 'CMR', 'Cameroon', 'Republic of Cameroon'), ('CD', 'COD', 'Congo, The Democratic Republic of the'), ('CG', 'COG', 'Congo', 'Republic of the Congo'), ('CK', 'COK', 'Cook Islands'), ('CO', 'COL', 'Colombia', 'Republic of Colombia'), ('KM', 'COM', 'Comoros', 'Union of the Comoros'), ('CV', 'CPV', 'Cabo Verde', 'Republic of Cabo Verde'), ('CR', 'CRI', 'Costa Rica', 'Republic of Costa Rica'), ('CU', 'CUB', 'Cuba', 'Republic of Cuba'), ('CW', 'CUW', 'Curaçao'), ('CX', 'CXR', 'Christmas Island'), ('KY', 'CYM', 'Cayman Islands'), ('CY', 'CYP', 'Cyprus', 'Republic of Cyprus'), ('CZ', 'CZE', 'Czechia', 'Czech Republic'), ('DE', 'DEU', 'Germany', 'Federal Republic of Germany'), ('DJ', 'DJI', 'Djibouti', 'Republic of Djibouti'), ('DM', 'DMA', 'Dominica', 'Commonwealth of Dominica'), ('DK', 'DNK', 'Denmark', 'Kingdom of Denmark'), ('DO', 'DOM', 'Dominican Republic'), ('DZ', 'DZA', 'Algeria', "People's Democratic Republic of Algeria"), ('EC', 'ECU', 'Ecuador', 'Republic of Ecuador'), ('EG', 'EGY', 'Egypt', 'Arab Republic of Egypt'), ('ER', 'ERI', 'Eritrea', 'the State of Eritrea'), ('EH', 'ESH', 'Western Sahara'), ('ES', 'ESP', 'Spain', 'Kingdom of Spain'), ('EE', 'EST', 'Estonia', 'Republic of Estonia'), ('ET', 'ETH', 'Ethiopia', 'Federal Democratic Republic of Ethiopia'), ('FI', 'FIN', 'Finland', 'Republic of Finland'), ('FJ', 'FJI', 'Fiji', 'Republic of Fiji'), ('FK', 'FLK', 'Falkland Islands (Malvinas)'), ('FR', 'FRA', 'France', 'French Republic'), ('FO', 'FRO', 'Faroe Islands'), ('FM', 'FSM', 'Micronesia, Federated States of', 'Federated States of Micronesia'), ('GA', 'GAB', 'Gabon', 'Gabonese Republic'), ('GB', 'GBR', 'United Kingdom', 'United Kingdom of Great Britain and Northern Ireland'), ('GE', 'GEO', 'Georgia'), ('GG', 'GGY', 'Guernsey'), ('GH', 'GHA', 'Ghana', 'Republic of Ghana'), ('GI', 'GIB', 'Gibraltar'), ('GN', 'GIN', 'Guinea', 'Republic of Guinea'), ('GP', 'GLP', 'Guadeloupe'), ('GM', 'GMB', 'Gambia', 'Republic of the Gambia'), ('GW', 'GNB', 'Guinea-Bissau', 'Republic of Guinea-Bissau'), ('GQ', 'GNQ', 'Equatorial Guinea', 'Republic of Equatorial Guinea'), ('GR', 'GRC', 'Greece', 'Hellenic Republic'), ('GD', 'GRD', 'Grenada'), ('GL', 'GRL', 'Greenland'), ('GT', 'GTM', 'Guatemala', 'Republic of Guatemala'), ('GF', 'GUF', 'French Guiana'), ('GU', 'GUM', 'Guam'), ('GY', 'GUY', 'Guyana', 'Republic of Guyana'), ('HK', 'HKG', 'Hong Kong', 'Hong Kong Special Administrative Region of China'), ('HM', 'HMD', 'Heard Island and McDonald Islands'), ('HN', 'HND', 'Honduras', 'Republic of Honduras'), ('HR', 'HRV', 'Croatia', 'Republic of Croatia'), ('HT', 'HTI', 'Haiti', 'Republic of Haiti'), ('HU', 'HUN', 'Hungary'), ('ID', 'IDN', 'Indonesia', 'Republic of Indonesia'), ('IM', 'IMN', 'Isle of Man'), ('IN', 'IND', 'India', 'Republic of India'), ('IO', 'IOT', 'British Indian Ocean Territory'), ('IE', 'IRL', 'Ireland'), ('IR', 'IRN', 'Iran, Islamic Republic of', 'Iran', 'Islamic Republic of Iran'), ('IQ', 'IRQ', 'Iraq', 'Republic of Iraq'), ('IS', 'ISL', 'Iceland', 'Republic of Iceland'), ('IL', 'ISR', 'Israel', 'State of Israel'), ('IT', 'ITA', 'Italy', 'Italian Republic'), ('JM', 'JAM', 'Jamaica'), ('JE', 'JEY', 'Jersey'), ('JO', 'JOR', 'Jordan', 'Hashemite Kingdom of Jordan'), ('JP', 'JPN', 'Japan'), ('KZ', 'KAZ', 'Kazakhstan', 'Republic of Kazakhstan'), ('KE', 'KEN', 'Kenya', 'Republic of Kenya'), ('KG', 'KGZ', 'Kyrgyzstan', 'Kyrgyz Republic'), ('KH', 'KHM', 'Cambodia', 'Kingdom of Cambodia'), ('KI', 'KIR', 'Kiribati', 'Republic of Kiribati'), ('KN', 'KNA', 'Saint Kitts and Nevis'), ('KR', 'KOR', 'Korea, Republic of', 'South Korea'), ('KW', 'KWT', 'Kuwait', 'State of Kuwait'), ('LA', 'LAO', "Lao People's Democratic Republic", 'Laos'), ('LB', 'LBN', 'Lebanon', 'Lebanese Republic'), ('LR', 'LBR', 'Liberia', 'Republic of Liberia'), ('LY', 'LBY', 'Libya'), ('LC', 'LCA', 'Saint Lucia'), ('LI', 'LIE', 'Liechtenstein', 'Principality of Liechtenstein'), ('LK', 'LKA', 'Sri Lanka', 'Democratic Socialist Republic of Sri Lanka'), ('LS', 'LSO', 'Lesotho', 'Kingdom of Lesotho'), ('LT', 'LTU', 'Lithuania', 'Republic of Lithuania'), ('LU', 'LUX', 'Luxembourg', 'Grand Duchy of Luxembourg'), ('LV', 'LVA', 'Latvia', 'Republic of Latvia'), ('MO', 'MAC', 'Macao', 'Macao Special Administrative Region of China'), ('MF', 'MAF', 'Saint Martin (French part)'), ('MA', 'MAR', 'Morocco', 'Kingdom of Morocco'), ('MC', 'MCO', 'Monaco', 'Principality of Monaco'), ('MD', 'MDA', 'Moldova, Republic of', 'Moldova', 'Republic of Moldova'), ('MG', 'MDG', 'Madagascar', 'Republic of Madagascar'), ('MV', 'MDV', 'Maldives', 'Republic of Maldives'), ('MX', 'MEX', 'Mexico', 'United Mexican States'), ('MH', 'MHL', 'Marshall Islands', 'Republic of the Marshall Islands'), ('MK', 'MKD', 'North Macedonia', 'Republic of North Macedonia'), ('ML', 'MLI', 'Mali', 'Republic of Mali'), ('MT', 'MLT', 'Malta', 'Republic of Malta'), ('MM', 'MMR', 'Myanmar', 'Republic of Myanmar'), ('ME', 'MNE', 'Montenegro'), ('MN', 'MNG', 'Mongolia'), ('MP', 'MNP', 'Northern Mariana Islands', 'Commonwealth of the Northern Mariana Islands'), ('MZ', 'MOZ', 'Mozambique', 'Republic of Mozambique'), ('MR', 'MRT', 'Mauritania', 'Islamic Republic of Mauritania'), ('MS', 'MSR', 'Montserrat'), ('MQ', 'MTQ', 'Martinique'), ('MU', 'MUS', 'Mauritius', 'Republic of Mauritius'), ('MW', 'MWI', 'Malawi', 'Republic of Malawi'), ('MY', 'MYS', 'Malaysia'), ('YT', 'MYT', 'Mayotte'), ('NA', 'NAM', 'Namibia', 'Republic of Namibia'), ('NC', 'NCL', 'New Caledonia'), ('NE', 'NER', 'Niger', 'Republic of the Niger'), ('NF', 'NFK', 'Norfolk Island'), ('NG', 'NGA', 'Nigeria', 'Federal Republic of Nigeria'), ('NI', 'NIC', 'Nicaragua', 'Republic of Nicaragua'), ('NU', 'NIU', 'Niue'), ('NL', 'NLD', 'Netherlands', 'Kingdom of the Netherlands'), ('NO', 'NOR', 'Norway', 'Kingdom of Norway'), ('NP', 'NPL', 'Nepal', 'Federal Democratic Republic of Nepal'), ('NR', 'NRU', 'Nauru', 'Republic of Nauru'), ('NZ', 'NZL', 'New Zealand'), ('OM', 'OMN', 'Oman', 'Sultanate of Oman'), ('PK', 'PAK', 'Pakistan', 'Islamic Republic of Pakistan'), ('PA', 'PAN', 'Panama', 'Republic of Panama'), ('PN', 'PCN', 'Pitcairn'), ('PE', 'PER', 'Peru', 'Republic of Peru'), ('PH', 'PHL', 'Philippines', 'Republic of the Philippines'), ('PW', 'PLW', 'Palau', 'Republic of Palau'), ('PG', 'PNG', 'Papua New Guinea', 'Independent State of Papua New Guinea'), ('PL', 'POL', 'Poland', 'Republic of Poland'), ('PR', 'PRI', 'Puerto Rico'), ('KP', 'PRK', "Korea, Democratic People's Republic of", 'North Korea', "Democratic People's Republic of Korea"), ('PT', 'PRT', 'Portugal', 'Portuguese Republic'), ('PY', 'PRY', 'Paraguay', 'Republic of Paraguay'), ('PS', 'PSE', 'Palestine, State of', 'the State of Palestine'), ('PF', 'PYF', 'French Polynesia'), ('QA', 'QAT', 'Qatar', 'State of Qatar'), ('RE', 'REU', 'Réunion'), ('RO', 'ROU', 'Romania'), ('RU', 'RUS', 'Russian Federation'), ('RW', 'RWA', 'Rwanda', 'Rwandese Republic'), ('SA', 'SAU', 'Saudi Arabia', 'Kingdom of Saudi Arabia'), ('SD', 'SDN', 'Sudan', 'Republic of the Sudan'), ('SN', 'SEN', 'Senegal', 'Republic of Senegal'), ('SG', 'SGP', 'Singapore', 'Republic of Singapore'), ('GS', 'SGS', 'South Georgia and the South Sandwich Islands'), ('SH', 'SHN', 'Saint Helena, Ascension and Tristan da Cunha'), ('SJ', 'SJM', 'Svalbard and Jan Mayen'), ('SB', 'SLB', 'Solomon Islands'), ('SL', 'SLE', 'Sierra Leone', 'Republic of Sierra Leone'), ('SV', 'SLV', 'El Salvador', 'Republic of El Salvador'), ('SM', 'SMR', 'San Marino', 'Republic of San Marino'), ('SO', 'SOM', 'Somalia', 'Federal Republic of Somalia'), ('PM', 'SPM', 'Saint Pierre and Miquelon'), ('RS', 'SRB', 'Serbia', 'Republic of Serbia'), ('SS', 'SSD', 'South Sudan', 'Republic of South Sudan'), ('ST', 'STP', 'Sao Tome and Principe', 'Democratic Republic of Sao Tome and Principe'), ('SR', 'SUR', 'Suriname', 'Republic of Suriname'), ('SK', 'SVK', 'Slovakia', 'Slovak Republic'), ('SI', 'SVN', 'Slovenia', 'Republic of Slovenia'), ('SE', 'SWE', 'Sweden', 'Kingdom of Sweden'), ('SZ', 'SWZ', 'Eswatini', 'Kingdom of Eswatini'), ('SX', 'SXM', 'Sint Maarten (Dutch part)'), ('SC', 'SYC', 'Seychelles', 'Republic of Seychelles'), ('SY', 'SYR', 'Syrian Arab Republic', 'Syria'), ('TC', 'TCA', 'Turks and Caicos Islands'), ('TD', 'TCD', 'Chad', 'Republic of Chad'), ('TG', 'TGO', 'Togo', 'Togolese Republic'), ('TH', 'THA', 'Thailand', 'Kingdom of Thailand'), ('TJ', 'TJK', 'Tajikistan', 'Republic of Tajikistan'), ('TK', 'TKL', 'Tokelau'), ('TM', 'TKM', 'Turkmenistan'), ('TL', 'TLS', 'Timor-Leste', 'Democratic Republic of Timor-Leste'), ('TO', 'TON', 'Tonga', 'Kingdom of Tonga'), ('TT', 'TTO', 'Trinidad and Tobago', 'Republic of Trinidad and Tobago'), ('TN', 'TUN', 'Tunisia', 'Republic of Tunisia'), ('TR', 'TUR', 'Türkiye', 'Republic of Türkiye'), ('TV', 'TUV', 'Tuvalu'), ('TW', 'TWN', 'Taiwan, Province of China', 'Taiwan'), ('TZ', 'TZA', 'Tanzania, United Republic of', 'Tanzania', 'United Republic of Tanzania'), ('UG', 'UGA', 'Uganda', 'Republic of Uganda'), ('UA', 'UKR', 'Ukraine'), ('UM', 'UMI', 'United States Minor Outlying Islands'), ('UY', 'URY', 'Uruguay', 'Eastern Republic of Uruguay'), ('US', 'USA', 'United States', 'United States of America'), ('UZ', 'UZB', 'Uzbekistan', 'Republic of Uzbekistan'), ('VA', 'VAT', 'Holy See (Vatican City State)'), ('VC', 'VCT', 'Saint Vincent and the Grenadines'), ('VE', 'VEN', 'Venezuela, Bolivarian Republic of', 'Venezuela', 'Bolivarian Republic of Venezuela'), ('VG', 'VGB', 'Virgin Islands, British', 'British Virgin Islands'), ('VI', 'VIR', 'Virgin Islands, U.S.', 'Virgin Islands of the United States'), ('VN', 'VNM', 'Viet Nam', 'Vietnam', 'Socialist Republic of Viet Nam'), ('VU', 'VUT', 'Vanuatu', 'Republic of Vanuatu'), ('WF', 'WLF', 'Wallis and Futuna'), ('WS', 'WSM', 'Samoa', 'Independent State of Samoa'), ('YE', 'YEM', 'Yemen', 'Republic of Yemen'), ('ZA', 'ZAF', 'South Africa', 'Republic of South Africa'), ('ZM', 'ZMB', 'Zambia', 'Republic of Zambia'), ('ZW', 'ZWE', 'Zimbabwe', 'Republic of Zimbabwe')]
@@ -1299,6 +1306,7 @@ class Probe:
     data: str = ''
     headers: tuple = ()
     path: str = ''
+    follow: bool = True
 
 def P(s,l,m,u,p='http',k='service_region',n=2,**kw):
     return Probe(s,l,m,u,p,k,n,**kw)
@@ -1500,6 +1508,8 @@ for s,l,u in [
 CATALOG += [
  P('disney','Disney+','request_location','https://www.disneyplus.com/','response_region',n=2),
  P('disney','Disney+','market_redirect','https://www.disneyplus.com/','market_redirect','storefront_region',2,path=r'^/([a-z]{2})-([a-z]{2})(?:/|$)'),
+ P('max','HBO Max','country_cookie','https://www.max.com/','cookie',n=2,follow=False,path=r'(?im)^set-cookie:[^\r\n]*?\bcountryCode=([A-Z]{2})(?:[;,\s]|$)'),
+ P('max','HBO Max','country_cookie_new','https://www.hbomax.com/','cookie',n=2,follow=False,path=r'(?im)^set-cookie:[^\r\n]*?\bcountryCode=([A-Z]{2})(?:[;,\s]|$)'),
  P('max','HBO Max','market_redirect','https://www.hbomax.com/','market_redirect','storefront_region',2,path=r'^/([a-z]{2})/([a-z]{2})(?:/|$)'),
  P('paramount','Paramount+','market_redirect','https://www.paramountplus.com/','market_redirect','storefront_region',2,path=r'^/([a-z]{2})(?:/|$)'),
  P('spotify_signup','Spotify Signup','signup_region','https://spclient.wg.spotify.com/signup/public/v1/account/?validate=1&key=142b583129b2df829de3656f9eb484e6','json',path='country',headers=('X-Client-Id: 9a8d2f0ce77a4e248bb71fefcb557637',)),
@@ -1511,6 +1521,9 @@ CATALOG += [
  P('playstation','PlayStation','store_country_cookie','https://store.playstation.com/','cookie',path=r'(?im)^set-cookie:[^\r\n]*?\bcountry=([A-Z]{2})(?:;|$)'),
  P('primevideo','Prime Video','current_country','https://www.primevideo.com/','field',path='currentCountryCode'),
  P('netflix','Netflix','request_country','https://www.netflix.com/','regex',path=r'"requestCountry"\s*:\s*\{\s*"id"\s*:\s*"([A-Z]{2})"'),
+ P('google_search','Google Search','search_context','https://www.google.com/search?q=weather&hl=en&pws=0','country_context',n=2),
+ P('aistudio','Google AI Studio','request_context','https://aistudio.google.com/','country_context',n=2),
+ P('notebooklm','NotebookLM','request_context','https://notebooklm.google.com/','country_context',n=2),
  P('google_search','Google Search','homepage_geo','https://www.google.com/','footer',n=2),
  P('sbs','SBS on Demand','network_context','https://www.sbs.com.au/api/v3/network?context=odwebsite','field',n=3,path='country_code'),
 ]
@@ -1540,6 +1553,8 @@ CATALOG=[replace(q,parser='trace_country',method='edge_client_location' if q.ser
 def reputation_probe(addr,label,provider):
     if provider=='netcoffee':
         return P(provider,label,'explicit_ip','https://ip.net.coffee/api/iprisk/'+str(addr),'reputation','ip_reputation')
+    if provider=='ipnet':
+        return P(provider,label,'explicit_ip','https://ipnet.coffee/api/v1/ip/'+str(addr)+'?scenarios=claude,gpt,grok','reputation','ip_reputation')
     return P(provider,label,'explicit_ip','https://api.ipquery.io/'+str(addr),'reputation','ip_reputation')
 
 
@@ -1555,7 +1570,7 @@ REGION_JSON_PATHS=('client.country','client.countryCode','client.country_code',
     'requestCountryCode','request_country','request_country_code','currentRequestCountry','visitorCountry',
     'visitorCountryCode','visitor_country','userCountry','userCountryCode','ipCountry',
     'ipCountryCode','ip_country','ip_country_code','geoLocationCountryCode','geolocatedCountry',
-    'GeolocatedCountry','currentLocationTerritory')
+    'GeolocatedCountry','currentLocationTerritory','extensions.sdk.session.location.countryCode','data.attributes.currentLocationTerritory')
 REGION_CONTEXT_FIELDS=('clientCountry','clientCountryCode','client_country','client_country_code',
     'requestCountry','requestCountryCode','request_country','request_country_code',
     'visitorCountry','visitorCountryCode','visitor_country','ipCountry','ipCountryCode',
@@ -1591,6 +1606,12 @@ def extract(p,body,headers,effective=None):
         if p.service=='claude':
             val=val or at(obj,'country') or at(obj,'region.country')
         city=at(obj,'city') or at(obj,'location.city')
+    elif p.parser=='country_context':
+        values=[]
+        for key in ('requestCountry','clientCountry','geoCountryCode','ipCountryCode','visitorCountry'):
+            values+=re.findall(r'"'+key+r'"\s*:\s*"([A-Z]{2,3})"',body)
+        vals={country(v) for v in values if country(v)}
+        val=next(iter(vals)) if len(vals)==1 else None
     elif p.parser=='field':
         # A provider-specific documented key, reject disagreements anywhere.
         val=match(r'"'+re.escape(p.path)+r'"\s*:\s*"([^"]{1,80})"',body)
@@ -1699,7 +1720,7 @@ def extract(p,body,headers,effective=None):
 CHALLENGE=('cf_chl_opt','cf-browser-verification','<title>just a moment','unusual traffic from your computer network','blocked by network security','id="captcha-form"')
 BLOCK=('unsupported_country_region_territory','country, region, or territory not supported',
        'not available in your country','not available in your region','not offered in your country',
-       'not available in your area','forbidden location')
+       'not available in your area','forbidden location','user location is not supported','location is not supported')
 
 def classify(p,family,code,body,headers,error=None,ms=None,effective=None,proxy=False,transport='native'):
     r=dict(service=p.service,label=p.label,method=p.method,kind=p.kind,source=p.url,http_method='POST' if p.data else 'GET',
@@ -1740,26 +1761,35 @@ def classify(p,family,code,body,headers,error=None,ms=None,effective=None,proxy=
         # No generic HTML or unvalidated values become a numeric score.
         if code!=200 or not isinstance(obj,dict) or obj.get('success') is False or obj.get('error'):
             r['error']='http_'+str(code) if code!=200 else 'reputation_unavailable';return r
-        score=at(obj,'trustScore') if p.service=='netcoffee' else at(obj,'risk.risk_score')
+        score=at(obj,'trustScore') if p.service=='netcoffee' else at(obj,'score') if p.service=='ipnet' else at(obj,'risk.risk_score')
         if type(score) not in (int,float) or not 0<=score<=100:
             r['error']='reputation_score_unavailable';return r
         r.update(status='reputation_observed',error=None,reputation_score=score,
-                 score_direction='higher_trust' if p.service=='netcoffee' else 'higher_risk',
+                 score_direction='higher_risk' if p.service=='ipquery' else 'higher_trust',
+                 trust_score=100-score if p.service=='ipquery' else score,
+                 reputation_complete=at(obj,'data_complete') if p.service=='ipnet' else None,
+                 reputation_flags={k:v for k,v in (at(obj,'risk' if p.service=='ipquery' else 'flags') or {}).items() if type(v) is bool} if isinstance(at(obj,'risk' if p.service=='ipquery' else 'flags'),dict) else {},
+                 reputation_scenarios={k:v.get('verdict') for k,v in (at(obj,'scenarios') or {}).items() if isinstance(v,dict) and isinstance(v.get('verdict'),str)} if isinstance(at(obj,'scenarios'),dict) else {},
                  reputation_type=at(obj,'type') if isinstance(at(obj,'type'),str) else None,
                  signal_scope='third_party_ip_reputation',country=None)
         return r
     if p.kind=='availability':
-        path=urlsplit(effective or '').path.casefold()
-        if any(x in path for x in ('/servicerestricted','/unavailable','/geo-blocked','/region-restricted')):
-            r['error']='restriction_redirect'; return r
+        dest=urlsplit(effective or '')
+        path=dest.path.casefold()
+        if p.service=='notebooklm' and 'unsupported' in parse_qs(dest.query).get('location',[]):
+            r.update(status='region_rejected',error='restriction_redirect');return r
+        if p.service in ('notebooklm','aistudio') and dest.hostname=='accounts.google.com':
+            r.update(status='auth_required',error='sign_in_required');return r
+        if any(x in path for x in ('/servicerestricted','/unavailable','/geo-blocked','/region-restricted','/unsupported-country','/unsupported_country')):
+            r.update(status='region_rejected',error='restriction_redirect'); return r
         if any(x in lower for x in BLOCK): r.update(status='region_rejected',error='explicit_region_message')
         elif code==401: r.update(status='auth_required',error='credentials_not_supplied')
         elif code and 200<=code<300: r.update(status='http_reachable',error='account_or_playback_not_verified')
         else: r['error']='http_'+str(code)
         return r
-    if code in (401,403,429) or not code or not (200<=code<300 or (p.service=='reddit' and code==404)):
+    if code in (401,403,429) or not code or not (200<=code<300 or (p.service=='reddit' and code==404) or (not p.follow and p.parser=='cookie' and 300<=code<400)):
         r['error']='http_'+str(code); return r
-    if p.parser=='response_region' and effective:
+    if p.parser in ('response_region','country_context') and effective:
         original=urlsplit(p.url).hostname or ''
         final=urlsplit(effective).hostname or ''
         # Only the exact host or a direct www/non-www counterpart.
@@ -1822,7 +1852,7 @@ class NativeHTTP:
         try:
             # CURLOPT_* ABI constants. TLS verification remains enabled.
             for k,v in [(10002,p.url),(10004,proxy or ''),(10177,''),(113,1 if family==4 else 2),
-                        (99,1),(155,timeout*1000),(156,min(7,timeout)*1000),(52,1),(68,4),
+                        (99,1),(155,timeout*1000),(156,min(7,timeout)*1000),(52,int(p.follow)),(68,4),
                         (181,2),(182,2),(10018,'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0'),(10102,''),(20011,on_body),(20079,on_header)]:
                 opt(k,v)
             if self.ca_file: opt(10065,self.ca_file)
@@ -1936,10 +1966,10 @@ def run(level,families,bind,proxy,timeout,addresses,emit,progress=lambda done,to
         for done,job in enumerate(as_completed(edge_pending),completed+1):
             edge_results[edge_pending[job]]=job.result()
             progress(done,total)
-        # Query only actually observed AI exits, once per unique IP; never
-        # substitute the IP reported by another host. Bound total requests.
+        # Rate each observed AI or general egress once, without attributing
+        # a general exit to a service that did not report it.
         intelligence=[]
-        if level>=2:
+        if level>=1:
             exits={}
             for group in results+edge_results:
                 for r in group:
@@ -1948,21 +1978,29 @@ def run(level,families,bind,proxy,timeout,addresses,emit,progress=lambda done,to
                         addr=ipaddress.ip_address(r['observed_ip'])
                         if addr.is_global:
                             exits.setdefault((r['ip_version'],addr),set()).add(r['label'])
-            for family in families:
-                targets=[(addr,labels) for (f,addr),labels in exits.items() if f==family][:4]
-                jobs={}
-                for addr,labels in targets:
-                    label=', '.join(sorted(labels))+' · '+str(addr)
-                    jobs[pool.submit(safe_execute,reputation_probe(addr,label+' · Net.Coffee','netcoffee'),family)]=(addr,label,labels)
-                for job in as_completed(jobs):
-                    addr,label,labels=jobs[job]
-                    group=job.result()
+            for group in initial:
+                for r in group:
+                    if r['status']=='ip_observed' and r['observed_ip'] and r['family_verified']:
+                        addr=ipaddress.ip_address(r['observed_ip'])
+                        if addr.is_global: exits.setdefault((r['ip_version'],addr),set())
+            if not proxy and fixture is None:
+                for family in families:
+                    try:addr=ipaddress.ip_address(addresses.get(family,''))
+                    except (ValueError,TypeError):continue
+                    if addr.version==family and addr.is_global:exits.setdefault((family,addr),set())
+            def rate(addr,labels,family):
+                records=[]
+                for provider,title in (('netcoffee','Net.Coffee'),('ipnet','ipnet.coffee'),('ipquery','IPQuery')):
+                    group=safe_execute(reputation_probe(addr,str(addr)+' · '+title,provider),family)
                     for r in group:r['ai_services']=sorted(labels)
-                    intelligence.extend(group)
-                    if not any(r['status']=='reputation_observed' for r in group):
-                        group=safe_execute(reputation_probe(addr,label+' · IPQuery','ipquery'),family)
-                        for r in group:r['ai_services']=sorted(labels)
-                        intelligence.extend(group)
+                    records.extend(group)
+                    if any(r['status']=='reputation_observed' for r in group): break
+                return records
+            jobs=[]
+            for family in families:
+                targets=[(addr,labels) for (f,addr),labels in exits.items() if f==family][:(1 if level==1 else 4)]
+                jobs.extend(pool.submit(rate,addr,labels,family) for addr,labels in targets)
+            for job in as_completed(jobs):intelligence.extend(job.result())
     for records in initial+results+edge_results:
         for r in records:emit(r)
     for r in intelligence:emit(r)
@@ -2006,19 +2044,23 @@ PYFAMILIES
   )
   if [ "$active4" = 1 ] && [ "$active6" = 0 ]; then
    view_families=(4)
-   ui_note "$(say 'IPv6: ни один HTTP-метод не получил ответа. Пустой столбец скрыт; полные результаты — в JSON/--verbose.' 'IPv6: no HTTP methods responded. Empty column hidden; full results in JSON/--verbose.')" "$YL"
+   ui_note "$(say 'IPv6: нет HTTP-ответов.' 'IPv6: no HTTP responses.')" "$YL"
   elif [ "$active4" = 0 ] && [ "$active6" = 1 ]; then
    view_families=(6)
-   ui_note "$(say 'IPv4: ни один HTTP-метод не получил ответа. Пустой столбец скрыт; полные результаты — в JSON/--verbose.' 'IPv4: no HTTP methods responded. Empty column hidden; full results in JSON/--verbose.')" "$YL"
+   ui_note "$(say 'IPv4: нет HTTP-ответов.' 'IPv4: no HTTP responses.')" "$YL"
   fi
  fi
  while IFS= read -r record; do rec probe_json "$record"; done < "$probe_file"
  while IFS=$'\t' read -r kind label r4 r6; do
+  if [ "$kind" = note ]; then ui_note "$label" "$CN"; continue; fi
   if [ "$kind" = section ]; then
    ui_close
    case "$label" in
     egress) ui_note "$(say 'Наблюдаемые исходящие IP' 'Observed egress addresses')" "$CY";;
-    service_region) ui_note "$(say 'Регионы сервисов / HTTP' 'Service regions / HTTP')" "$CY";;
+    ai_services) ui_heading "$(say 'AI / регионы' 'AI / regions')";;
+    google_services) ui_heading "Google / YouTube";;
+    media_services) ui_heading "$(say 'Медиа / регионы' 'Media / regions')";;
+    service_region) ui_heading "$(say 'Другие сервисы' 'Other services')";;
     availability) ui_note "$(say 'HTTP / доступность (без аккаунта)' 'HTTP / availability (no account)')" "$CY";;
     geoip) ui_note "$(say 'GeoIP — адрес / наблюдение провайдера' 'GeoIP — explicit IP / provider observation')" "$CY";;
     registry) ui_note "$(say 'Регистрация сети' 'Network registration')" "$CY";;
@@ -2027,8 +2069,8 @@ PYFAMILIES
     ip_reputation) ui_note "$(say 'Репутация фактических IP выхода AI (внешние оценки)' 'Observed AI exit IP reputation (external scores)')" "$CY";;
     cdn) ui_note CDN "$CY";;
    esac
-   svc_headers=("$(say 'Сервис' 'Service')" 29 14)
-   for fam in "${view_families[@]}"; do svc_headers+=("IPv$fam" 25 10); done
+   svc_headers=("$(say 'Сервис' 'Service')" 23 14)
+   for fam in "${view_families[@]}"; do svc_headers+=("IPv$fam" 19 10); done
    ui_start "${svc_headers[@]}"
    continue
   fi
@@ -2047,12 +2089,22 @@ path,lang,verbose=sys.argv[1:]
 def tr(ru,en): return ru if lang=='ru' else en
 groups=defaultdict(dict)
 labels={}
+reputation_rows=defaultdict(list)
+exits=defaultdict(list)
 for line in open(path,encoding='utf-8'):
  r=json.loads(line)
  kind=r['kind']
+ if verbose!='1' and kind=='ip_reputation':
+  reputation_rows[(r['ip_version'],r.get('queried_ip'))].append(r);continue
+ if verbose!='1' and kind=='egress':
+  exits[r['ip_version']].append(r);continue
  if verbose!='1' and kind in ('service_region','availability','service_edge_geo','storefront_region'):
-  kind='service_region'
-  label=labels.setdefault(r['service'],r['label'])
+  service=r['service']
+  if service in ('chatgpt','claude','sora','gemini','aistudio','notebooklm','grok','mistral','copilot','qwen','perplexity','deepseek','huggingface','poe','meta_ai','kimi','glm','minimax','doubao','qwen_web') or service.endswith('_api') or service.endswith('_cn'):kind='ai_services'
+  elif service.startswith(('google','youtube')) or service=='gmail':kind='google_services'
+  elif service in ('netflix','spotify','spotify_signup','twitch','disney','max','paramount','primevideo','deezer','hulu','dazn','bbc','itvx','peacock','crunchyroll','apple_tv','discovery'):kind='media_services'
+  else:kind='service_region'
+  label=labels.setdefault(service,r['label'])
  else: label=r['label']+(' · '+r['method'] if verbose=='1' else '')
  key=(r['service'],label)
  groups[kind].setdefault(key,defaultdict(list))[r['ip_version']].append(r)
@@ -2070,24 +2122,34 @@ def view(rows):
  reputation=[r for r in rows if r.get('status')=='reputation_observed']
  if reputation:
   r=reputation[0]
-  value='○ '+str(r['reputation_score'])+'/100 · '+(tr('доверие','trust') if r['score_direction']=='higher_trust' else tr('риск','risk'))+' · '+('Net.Coffee' if r['service']=='netcoffee' else 'IPQuery')+suffix
+  value='○ '+str(r['reputation_score'])+'/100 · '+(tr('доверие','trust') if r['score_direction']=='higher_trust' else tr('риск','risk'))+' · '+({'netcoffee':'Net.Coffee','ipnet':'ipnet.coffee','ipquery':'IPQuery'}[r['service']])+suffix
  elif ips: value='✓ '+', '.join(ips)+suffix
  elif countries:
   value=('✓ ' if len(countries)==1 else '— ')+ '/'.join(countries)+suffix
-  if cities:value+=' · '+', '.join(cities)
- elif market: value='○ '+tr('витрина','market')+': '+ '/'.join(market)+suffix
- elif edge: value='○ edge: '+ '/'.join(edge)+suffix
+  if cities and (verbose=='1' or rows[0]['kind'] in ('geoip','registry')):value+=' · '+', '.join(cities)
+ elif market: value='○ '+ '/'.join(market)+' [shop]'+suffix
+ elif edge: value='○ '+ '/'.join(edge)+' [edge]'+suffix
  elif nodes: value='○ '+', '.join(nodes)+suffix
  else:
   reasons={r.get('error') or '' for r in rows if r['kind']!='service_edge_geo'}
   if 'challenge' in reasons: why=tr('защита','challenge')
   elif reasons and all('resolve' in e.lower() for e in reasons): why='DNS'
   elif reasons and all('connect' in e.lower() or 'timed out' in e.lower() for e in reasons): why=tr('сеть','network')
-  elif 'marker_unavailable' in reasons: why=tr('нет региона','no region')
+  elif 'marker_unavailable' in reasons: why='' if verbose!='1' else tr('нет региона','no region')
   else: why=''
   value='—'+(' '+why if why else '')+suffix
  if availability:
   states={r['status'] for r in availability}
+  if verbose!='1':
+   codes=sorted({str(r['http_status']) for r in availability if r['http_status']})
+   if 'region_rejected' in states: outcome='✕ '+tr('регион','region')
+   elif 'auth_required' in states: outcome='401' if any(r['http_status']==401 for r in availability) else tr('вход','sign-in')
+   elif 'http_reachable' in states: outcome=str(next(r['http_status'] for r in availability if r['status']=='http_reachable'))
+   else: outcome='/'.join(codes)
+   if not (countries or edge or market):
+    if outcome:value+=' · '+outcome
+   elif outcome and outcome!='200':value+=' · '+outcome
+   return value.replace('\t',' ').replace('\n',' ')
   if 'region_rejected' in states:
    outcome='✕ '+tr('регион','region')
   elif 'auth_required' in states:outcome='○ '+tr('нужен ключ','auth required')+' (401)'
@@ -2100,7 +2162,28 @@ def view(rows):
   r=rows[0];value+=' · '+str(r['http_status'] or '—')+' · '+(str(r['latency_ms'])+' ms' if r['latency_ms'] is not None else '—')
   if r['error']:value+=' · '+r['error']
  return value.replace('\t',' ').replace('\n',' ')
-for kind in ('egress','service_region','availability','storefront_region','service_edge_geo','geoip','registry','cdn','ip_reputation'):
+if verbose!='1':
+ for family,rows in sorted(exits.items()):
+  ips=sorted({r['observed_ip'] for r in rows if r.get('observed_ip') and r['status']=='ip_observed'})
+  if ips:
+   print('note',f'IPv{family} · '+', '.join(ips),'—','—',sep='\t')
+ if reputation_rows:
+  print('note',tr('IP SCORE · доверие / 100','IP SCORE · trust / 100'),'—','—',sep='\t')
+ for (family,addr),rows in sorted(reputation_rows.items()):
+  best=next((r for r in rows if r['status']=='reputation_observed'),None)
+  if not addr:continue
+  if best:
+   name={'netcoffee':'Net.Coffee','ipnet':'ipnet.coffee','ipquery':'IPQuery'}[best['service']]
+   score=best['trust_score']
+   detail=f"{score:g}/100 · {name}"
+   if best['score_direction']=='higher_risk': detail+=f" · risk {best['reputation_score']:g}"
+   if best.get('reputation_complete') is False:detail+=' · '+tr('неполные данные','partial')
+   if best.get('reputation_type'):detail+=' · '+best['reputation_type']
+  else: detail=tr('— нет оценки','— no score')
+  print('note',f'IPv{family}  {detail}','—','—',sep='\t')
+  if len([k for k in reputation_rows if k[0]==family])>1 or not any(r.get('observed_ip')==addr for r in exits[family]):print('note',addr,'—','—',sep='\t')
+  if best and best.get('ai_services'):print('note',f"AI: {len(best['ai_services'])} "+tr('сервисов с этим IP','services on this IP'),'—','—',sep='\t')
+for kind in ('egress','ai_services','google_services','media_services','service_region','availability','storefront_region','service_edge_geo','geoip','registry','cdn','ip_reputation'):
  if not groups[kind]:continue
  print('section',kind,'—','—',sep='\t')
  for (_,label),families in groups[kind].items():
@@ -2117,14 +2200,14 @@ for line in open(sys.argv[1]):
  if r['kind']=='egress' and r['status']=='ip_observed': ips[r['ip_version']].add(r['observed_ip'])
 sys.exit(0 if any(len(x)>1 for x in ips.values()) else 1)
 PYEXIT
- then ui_note "$(say 'Разные сервисы наблюдают разные исходящие IP. Сопоставляйте локации с учётом этого.' 'Providers observe different egress addresses. Interpret regional differences accordingly.')" "$YL"
+ then ui_note "$(say 'Обнаружено несколько исходящих IP.' 'Multiple egress addresses detected.')" "$YL"
  fi
  # Compare the direct provider country with independent service markers.
  # Disagreement is evidence of different classifications, not proof of routing manipulation.
  while IFS=$'\t' read -r fam baseline detail; do
   [ -n "$detail" ] || continue
   ui_note "IPv$fam · Cloudflare GeoIP $baseline · $(say 'другие региональные маркеры' 'differing service markers'): $detail" "$YL"
- done < <(python3 - "$probe_file" <<'PYDIFF'
+ done < <(python3 - "$probe_file" "$verbose" <<'PYDIFF'
 import json,sys
 from collections import defaultdict
 rows=[json.loads(line) for line in open(sys.argv[1])]
@@ -2134,19 +2217,19 @@ for r in rows:
  if r['kind']=='service_region' and r['country'] and r['ip_version'] in base and r['country']!=base[r['ip_version']]:
   different[r['ip_version']].add(r['label']+' '+r['country'])
 for f,items in sorted(different.items()):
- print(f,base[f],', '.join(sorted(items)),sep='\t')
+ print(f,base[f],', '.join(sorted(items)) if sys.argv[2]=='1' else ', '.join(f'{c} ×{sum(x.endswith(" "+c) for x in items)}' for c in sorted({x.rsplit(" ",1)[-1] for x in items})),sep='\t')
 PYDIFF
  )
  rm -f -- "$probe_file"
- ui_note "$(say '✓ маркер сервиса; ○ edge/витрина/HTTP; — неизвестно. Доступ к модели, подписке и видео не подтверждён.' '✓ service marker; ○ edge/storefront/HTTP; — unknown. Model, subscription and playback access not verified.')" "$DM"
+ ui_note "$(say '✓ регион · ○ edge/витрина · — неизвестно' '✓ region · ○ edge/storefront · — unknown')" "$DM"
  [ -z "$proxy" ] || ui_note "$(say '* Семейство выхода SOCKS или транспорта запроса не подтверждено.' '* SOCKS exit or query transport family unverified.')" "$YL"
 elif [ "$services_level" = none ]; then
  row 'Сервисы' "$(say 'отключены' 'disabled')"
 else
  row 'Сервисы' 'Python 3 is not installed'
 fi
-headr 08 'ATTENTION / BROWSER'
 if [ "$browser" = 1 ]; then
+ headr 08 'ATTENTION / BROWSER'
  if ! has python3 || ! python3 -c 'import playwright.sync_api' >/dev/null 2>&1; then
   row Browser 'skipped: Playwright Python module not available'
   rec browser_status skipped_missing_playwright
@@ -2224,7 +2307,6 @@ PYBROWSER
   fi
  fi
 else
- ui_note "$(say 'Браузерный тест не запрошен (--browser).' 'Browser test not requested (--browser).')" "$DM"
  rec browser_status skipped_not_requested
 fi
 # Highlight conflicting GeoIP sources without fabricating a consensus.
@@ -2273,13 +2355,11 @@ else
  [ "$conflict_count" = 0 ] || ui_note "$(say 'Противоречивые региональные маркеры' 'Conflicting country markers'): $conflict_count" "$YL"
 fi
 if [ "$awg_status" = 'not detected' ]; then
- ui_note "$(say 'AmneziaWG: модуль не обнаружен; это не доказывает несовместимость ядра.' 'AmneziaWG: module not detected; kernel compatibility is not established.')" "$YL"
+ ui_note "$(say 'AmneziaWG: модуль не найден.' 'AmneziaWG: module not detected.')" "$YL"
 fi
 if [ "$fw6" = 0 ] && valid 6 "$ip6_status"; then
  ui_note "$(say 'IPv6 VPN: внешний IPv6 есть, но IPv6 forwarding отключён.' 'IPv6 VPN: outbound IPv6 is available but forwarding is disabled.')" "$YL"
 fi
-ui_note "$(say 'Модуль ядра не означает рабочий VPN. Страна сервиса не подтверждает доступ к аккаунту.' 'A kernel module does not prove a working VPN. A country marker does not prove account access.')" "$DM"
-ui_note "$(say 'Перед публикацией отчёта скройте IP и сетевые сведения.' 'Remove IP addresses and network details before sharing the report.')" "$DM"
 rec elapsed_seconds "$((SECONDS-started_seconds))"
 
 if [ -n "$json" ]; then
