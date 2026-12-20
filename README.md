@@ -1,82 +1,31 @@
 # setup
 
-Набор небольших установочных скриптов и конфигураций.
+Инструменты диагностики Linux и сети, установочные скрипты и конфигурации.
 
-## OpenWrt: AmneziaWG одной командой
+## Быстрый запуск
 
-Автоматически:
+### VPS Audit — диагностика сервера
 
-- определяет версию OpenWrt и `target/subtarget`;
-- устанавливает публичный ключ подписанного AWG APK-репозитория;
-- добавляет или обновляет AWG feed в `/etc/apk/repositories.d/customfeeds.list`, сохраняя остальные сторонние feed;
-- сохраняет ключ и feed при `sysupgrade`;
-- выполняет `apk update`;
-- устанавливает или обновляет `kmod-amneziawg`, `amneziawg-tools`, `luci-proto-amneziawg` и русскую локализацию LuCI.
+Система, CPU, память, диск, виртуализация, возможности ядра для VPN, IPv4/IPv6, геолокация, репутация IP и регионы сервисов.
 
-Запуск на OpenWrt 25.x и новее:
-
-```sh
-(tmp="$(mktemp)" && wget -O "$tmp" https://raw.githubusercontent.com/Basil-AS/setup/main/openwrt/install-awg.sh && sh "$tmp"; rc=$?; rm -f "$tmp"; exit "$rc")
+```bash
+curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/vps/vps-audit.sh | bash
 ```
 
-Команда сначала полностью скачивает скрипт и запускает его только после успешной загрузки. После обновления OpenWrt достаточно снова выполнить ту же команду: URL feed будет перестроен под текущую версию прошивки и платформу.
+[Документация и параметры](vps/README.md)
 
-### Без русской локализации
+### MTS iPerf — тест скорости сети
 
-```sh
-(tmp="$(mktemp)" && wget -O "$tmp" https://raw.githubusercontent.com/Basil-AS/setup/main/openwrt/install-awg.sh && sh "$tmp" --no-i18n; rc=$?; rm -f "$tmp"; exit "$rc")
-```
-
-### Только подключить репозиторий и ключ
-
-```sh
-(tmp="$(mktemp)" && wget -O "$tmp" https://raw.githubusercontent.com/Basil-AS/setup/main/openwrt/install-awg.sh && sh "$tmp" --repo-only; rc=$?; rm -f "$tmp"; exit "$rc")
-```
-
-### Проверка
-
-```sh
-apk policy kmod-amneziawg amneziawg-tools luci-proto-amneziawg
-```
-
-При обновлении `kmod-amneziawg` перезагрузите роутер, чтобы ядро загрузило новую версию модуля:
-
-```sh
-reboot
-```
-
-Исходный AWG package feed: [Slava-Shchipunov/awg-openwrt](https://github.com/Slava-Shchipunov/awg-openwrt).
-
-## МТС — диагностика сети (iPerf3)
-
-Компактный цветной отчёт на русском языке (RU/EN): одна адаптивная таблица с адресом/DNS, TCP и UDP, RTT, потерями, повторами TCP и очередью занятых серверов. Геолокация IP и ASN — при наличии локальных баз; внешние запросы только по явному флагу. Подробные таблицы доступны с `--verbose`.
-
-Интерактивное цветное меню (стрелки/цифры, Enter, b — назад, q — выход). Москва по умолчанию; локальные адреса, автоопределение IPv4/IPv6, четыре уровня полноты, расчёт времени и объёма тестирования:
+Скорость загрузки и отдачи до региональных узлов МТС, TCP/UDP, задержка, потери и джиттер по IPv4/IPv6.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/iperf-mts.sh | bash
 ```
 
-Автоматический быстрый двунаправленный тест Москвы:
+[Документация и параметры](docs/iperf-mts.md)
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/iperf-mts.sh | bash -s -- --quick
-```
+---
 
-Все регионы и расширенная проверка:
+Оба теста открывают интерактивное меню в терминале. Для быстрого автоматического теста добавьте `-s -- --quick` после `bash`. По умолчанию отчёты на русском языке.
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/iperf-mts.sh | bash -s -- --all --full --out ./mts-results
-```
-
-[Документация и параметры](docs/iperf-mts.md).
-
-
-## VPS Audit
-
-Сопутствующий инструмент диагностики VPS в едином терминальном стиле:
-```bash
-curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/vps/vps-audit.sh | bash
-```
-
-[Документация VPS Audit](vps/README.md) · [Общий интерфейс](docs/terminal-ui.md) · [Обзор референсов](docs/reference-review.md).
+Перед запуском удалённых скриптов можно скачать и проверить их содержимое. Расширенные тесты создают нагрузку и используют сетевой трафик.
