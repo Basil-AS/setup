@@ -70,3 +70,13 @@ curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/iperf-mts.sh | 
 ```
 
 [Документация и параметры](docs/iperf-mts.md).
+
+
+## VPS Audit
+
+Сопутствующий инструмент диагностики VPS в едином терминальном стиле:
+```bash
+curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/vps/vps-audit.sh | bash
+```
+
+[Документация VPS Audit](vps/README.md) · [Общий интерфейс](docs/terminal-ui.md) · [Обзор референсов](docs/reference-review.md).

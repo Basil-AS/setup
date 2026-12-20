@@ -2,6 +2,7 @@
 set -euo pipefail
 trap 'printf "FAIL: test exited at line %s (status %s)\n" "$LINENO" "$?" >&2' ERR
 cd "$(dirname "$0")/../.."
+export VPS_AUDIT_OFFLINE_FIXTURE="$PWD/vps/tests/service-fixture.json"
 bash -n vps/vps-audit.sh
 bash vps/vps-audit.sh --help | grep -q 'VPS Audit'
 if bash vps/vps-audit.sh --invalid >/dev/null 2>&1; then echo 'FAIL: unknown flag'; exit 1; fi
@@ -16,7 +17,11 @@ cat > "$tmp/ping" <<'STUB'
 if [ -n "$TRACE_PING" ]; then printf '%s\n' "$*" >> "$TRACE_PING"; fi
 exit 1
 STUB
-chmod +x "$tmp/curl" "$tmp/ping"
+cat > "$tmp/dig" <<'STUB'
+#!/usr/bin/env bash
+printf '"fixture-resolver"\n'
+STUB
+chmod +x "$tmp/curl" "$tmp/ping" "$tmp/dig"
 PATH="$tmp:$PATH" bash vps/vps-audit.sh --quick --lang=en --json="$tmp/results.json" > "$tmp/output.txt"
 grep -q 'FINAL SUMMARY' "$tmp/output.txt"
 grep -q 'unavailable or probe failed' "$tmp/output.txt"
@@ -153,6 +158,8 @@ assert found['spotify']['country'] is None
 assert found['spotify']['status']=='unknown'
 assert found['apple']['source'].startswith('https://gspe1-ssl.ls.apple.com/')
 assert report['summary']['service_regions_identified']>=4
+assert found['google']['transport']=='fixture'
+assert found['google']['http_status']==200
 PY
 grep -q 'СИСТЕМА, ЖЕЛЕЗО И ВИРТУАЛИЗАЦИЯ' "$tmp/service-output.txt"
 grep -q 'Netflix' "$tmp/service-output.txt"

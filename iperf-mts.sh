@@ -30,7 +30,7 @@ import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 
-VERSION = "2.3.0"
+VERSION = "2.4.0"
 LANGUAGE = "ru"
 PROFILES = {"quick":"Быстрый", "standard":"Обычный", "full":"Полный", "max":"Максимальный"}
 PROFILE_COLORS = {"quick":"32","standard":"36","full":"35","max":"33"}
@@ -145,6 +145,13 @@ def tr(value):
         v=v.replace(ru,en)
     return v
 
+# BEGIN GENERATED TERMINAL UI
+# Shared terminal renderer (embedded into both standalone tools).
+import re, unicodedata
+
+def clean_cell(value):
+    return "".join(c for c in str(value) if c=="\n" or unicodedata.category(c) not in ("Cc","Cf","Cs"))
+
 def paint(s, code):
     return "\033[" + code + "m" + s + "\033[0m" if COLOR else s
 
@@ -169,7 +176,7 @@ def compact_city(name, width):
 def wrap_cell(value, width):
     """Wrap without dropping long addresses or status text."""
     parts, part = [], ""
-    for c in str(value):
+    for c in clean_cell(value):
         if c == "\n":
             parts.append(part)
             part = ""
@@ -186,20 +193,17 @@ def line(width=None):
 
 def section(title):
     print()
-    print(paint("  ━━  "+tr(title), "1;36"))
+    for chunk in wrap_cell("  ━━  "+tr(title),WIDTH):
+        print(paint(chunk, "1;36"))
     line()
-
-def status_cell(status):
-    return (tr(ST.get(status, status)) if status else "—", PALETTE.get(status, "90"))
-
-def status_text(status):
-    return paint(*status_cell(status))
 
 class Table:
     """Fixed columns with terminal-width-aware wrapping; ANSI applied after padding."""
     def __init__(self, headers, ideal, minimum, right=(), width=None, compact=False):
-        self.headers = [tr(x) for x in headers]
+        self.headers = [clean_cell(tr(x)) for x in headers]
         headers = self.headers
+        if not headers or len(headers)!=len(ideal) or len(headers)!=len(minimum) or any(m<1 or i<m for i,m in zip(ideal,minimum)):
+            raise ValueError("Invalid table geometry")
         self.widths = list(ideal)
         self.right = set(right)
         self.limit = WIDTH if width is None else width
@@ -231,7 +235,7 @@ class Table:
             self.rule()
 
     def render(self, cells):
-        values = [(tr(c[0]),c[1]) if isinstance(c,tuple) else (tr(c),"") for c in cells]
+        values = [(clean_cell(tr(c[0])),c[1]) if isinstance(c,tuple) else (clean_cell(tr(c)),"") for c in cells]
         if len(values) != len(self.headers):
             raise ValueError("Неверное количество столбцов")
         if self.vertical:
@@ -267,6 +271,13 @@ class Table:
 
     def finish(self):
         self.rule("└","┴","┘")
+# END GENERATED TERMINAL UI
+
+def status_cell(status):
+    return (tr(ST.get(status, status)) if status else "—", PALETTE.get(status, "90"))
+
+def status_text(status):
+    return paint(*status_cell(status))
 
 def short_note(text, color=""):
     text=tr(text)
@@ -357,6 +368,8 @@ def parse_args(argv):
         profiles.add_argument(flag, dest="profile", action="store_const", const=profile, help=help_text)
     p.set_defaults(profile="standard")
     p.add_argument("--lang", choices=("auto","ru","en"), default="ru", help="interface language: ru (default), en, auto")
+    p.add_argument("--ru", dest="lang", action="store_const", const="ru", help=argparse.SUPPRESS)
+    p.add_argument("--en", dest="lang", action="store_const", const="en", help=argparse.SUPPRESS)
     p.add_argument("--interactive", action="store_true", help="открыть меню")
     p.add_argument("--non-interactive", action="store_true", help="без меню, даже без других параметров")
     p.add_argument("--udp", action="store_true", help="добавить UDP (один поток; при --bidir отдельно отдача/приём)")
@@ -1354,8 +1367,8 @@ def compact_report(rows,endpoints,a):
     has_ping=not a.no_ping
     geo_used=any(geo_label(e) for e in endpoints)
     # Merge fields when columns cannot fit. Never remove addresses or actual metrics.
-    wide=WIDTH>=100
-    medium=WIDTH>=73
+    wide=WIDTH>=108
+    medium=WIDTH>=90
     if check:
         headers=["Узел / IP","Адрес / DNS","TCP-порт","Порт, мс"]+(["ICMP, мс / %"] if has_ping else [])
         ideal=[24,39,14,12]+([18] if has_ping else [])
@@ -1370,7 +1383,7 @@ def compact_report(rows,endpoints,a):
     else:
         headers=["Узел / IP","Адрес / DNS","Результат"]
         ideal=[17,22,40]; minimum=[10,12,17]
-    t=Table(headers,ideal,minimum,right=(3,4) if not check and medium else (),compact=True)
+    t=Table(headers,ideal,minimum,right=(3,4) if not check and medium else ())
     t.start()
     seen=set()
     for (key,proto,n,target,kind),ds in grouped:
@@ -1520,7 +1533,7 @@ def compact_settings(a,servers,planned):
 def compact_summary(rows,elapsed,a):
     counts=Counter(r["status"] for r in rows)
     good=[r for r in rows if r["status"]=="OK"]
-    parts=[("✓" if len(good)==len(rows) else "!")+f" {len(good)}/{len(rows)}",duration(elapsed)]
+    parts=[("✓" if rows and len(good)==len(rows) else "—" if not rows else "✕")+f" {len(good)}/{len(rows)}",duration(elapsed)]
     if not a.precheck:
         total=sum((r.get("upload_bytes") or 0)+(r.get("download_bytes") or 0) for r in good)
         if total:
@@ -1665,7 +1678,8 @@ def key_value_table(items):
 
 def title_banner():
     title = f"MTS  /  iPerf3  •  v{VERSION}" if LANGUAGE=="en" else f"МТС  /  iPerf3  •  v{VERSION}"
-    print(paint("  "+title,"1;36"),flush=True)
+    for chunk in wrap_cell("  "+title,WIDTH):
+        print(paint(chunk,"1;36"),flush=True)
     print(paint("  "+"━"*max(1,min(60,WIDTH-4)),"36"),flush=True)
 
 def settings_table(a,servers,count):
