@@ -56,3 +56,13 @@ VPS Audit's Bash primitives are `ui_heading`, `ui_start`, `ui_cells`, `ui_close`
 ## Service backend
 
 VPS Audit embeds a generated, reviewable native HTTP module from `vps/src/service_probes.py`. It keeps each probe and family independent, including HTTP-only, CDN and explicit-IP database results. The embedded artifact is checked in CI. A 401 or HTTP 200 is a transport observation, not verified account or model availability. Do not copy secret-bearing request templates, forced region parameters or cookies from other tools.
+
+
+## Shared implementation
+
+`common/terminal_ui.py` is the canonical table renderer for MTS and VPS Audit.
+Run `python3 common/embed_terminal_ui.py` after changes; CI uses `--check`
+to verify both independent shell entrypoints embed exactly the same implementation.
+No sibling file or third-party UI package is needed at runtime. Python 3 is required
+for both tools. VPS Audit buffers individual tables and renders each section with
+the same geometry, Unicode widths, ANSI handling and vertical fallback as MTS.

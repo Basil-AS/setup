@@ -16,7 +16,7 @@ while [ "$#" -gt 0 ]; do
  --color=auto|--color=always|--color=never) color_choice=${x#*=};;
  --color) [ "$#" -gt 0 ] || exit 2; color_choice=$1; shift; case "$color_choice" in auto|always|never) :;; *) exit 2;; esac;;
  --json) json=-;; --json=*) json=$(printf %s "$x" | cut -d= -f2-);;
- --ipv4) family_filter=4;; --ipv6) family_filter=6;;
+ --ipv4|-4) family_filter=4;; --ipv6|-6) family_filter=6;; --both) family_filter=;;
  --lang=ru|--ru) lang=ru;; --lang=en|--en) lang=en;; --lang=auto) lang=auto;;
  --interface=*) bind=$(printf %s "$x" | cut -d= -f2-);;
  --interface) [ "$#" -gt 0 ] || exit 2; bind=$1; shift;;
@@ -46,10 +46,14 @@ if [ "$help_requested" = 1 ]; then
  else
   printf '%s\n' 'VPS Audit — VPS diagnostics' '  No args: interactive TTY; non-TTY defaults to quick.' '  Russian by default; --lang=en or --lang=auto select English or locale.' '  --verbose: detailed diagnostics; --no-live: disable live progress.'
  fi
- printf '%s\n' '  --quick | --standard | --full | --max' '  --interactive | --non-interactive' '  --services=basic|popular|all|none' '  --lang=ru|en|auto  --color=auto|always|never' '  --ipv4 | --ipv6  --json[=FILE]  --no-color' '  --interface=IFACE_OR_IP  --proxy=socks5h://HOST:PORT' '  --iperf=HOST:PORT  --browser [--browser-dir=PATH]' '  --version'
+ printf '%s\n' '  --quick | --standard | --full | --max' '  --interactive | --non-interactive' '  --services=basic|popular|all|none' '  --lang=ru|en|auto  --color=auto|always|never' '  -4/--ipv4 | -6/--ipv6 | --both  --json[=FILE]  --no-color' '  --interface=IFACE_OR_IP  --proxy=socks5h://HOST:PORT' '  --iperf=HOST:PORT  --browser [--browser-dir=PATH]' '  --version'
  exit 0
 fi
 has(){ command -v "$1" >/dev/null 2>&1; }
+if ! has python3; then
+ printf '%s\n' 'VPS Audit: Python 3 is required / требуется Python 3' >&2
+ exit 2
+fi
 if has locale && locale -a 2>/dev/null | grep -qiE '^(C\.utf8|C\.UTF-8)$'; then
  export LC_ALL=C.UTF-8
 fi
@@ -225,6 +229,7 @@ ui_clean(){
 }
 ui_repeat(){ local s; printf -v s '%*s' "$2" ''; printf '%s' "${s// /$1}"; }
 ui_note(){
+ [ "${ui_table:-0}" -eq 0 ] || ui_close
  local value width
  value=$(ui_clean "$1"); width=$((UI_COLS-2))
  while [ -n "$value" ]; do
@@ -252,68 +257,179 @@ ui_chunk(){
  done
  CHUNK_WIDTH=$w
 }
+# Buffer a table until its section closes; use the exact same Python renderer
+# as MTS, without a runtime dependency on repository files.
 ui_table=0
+ui_file=
 ui_close(){
- if [ "$ui_table" -eq 1 ] && [ "$ui_vertical" -eq 0 ]; then ui_rule '└' '┴' '┘'; fi
+ [ "$ui_table" -eq 1 ] || return 0
  ui_table=0
-}
-ui_rule(){
- local i k
- printf '%s%s' "$DM" "$1"
- for ((i=0;i<${#ui_widths[@]};i++)); do
-  ((i==0)) || printf '%s' "$2"
-  ui_repeat '─' "$((ui_widths[i]+2))"
- done
- printf '%s%s\n' "$3" "$R"
+ local color=0
+ [ -z "$R" ] || color=1
+ python3 - "$UI_COLS" "$color" "$ui_file" "${ui_spec[@]}" <<'PYUI'
+import sys
+# BEGIN GENERATED TERMINAL UI
+# Shared terminal renderer (embedded into both standalone tools).
+import re, unicodedata
+
+def clean_cell(value):
+    return "".join(c for c in str(value) if c=="\n" or unicodedata.category(c) not in ("Cc","Cf","Cs"))
+
+def paint(s, code):
+    return "\033[" + code + "m" + s + "\033[0m" if COLOR else s
+
+def visible_width(value):
+    return sum(0 if unicodedata.combining(c) else 2 if unicodedata.east_asian_width(c) in ("W", "F") else 1 for c in value)
+
+def pad(value, width, align="left"):
+    spaces = " " * max(0, width-visible_width(value))
+    return spaces+value if align == "right" else value+spaces
+
+def compact_city(name, width):
+    aliases = {"Петропавловск-Камчатский":"П.-Камчатский","Санкт-Петербург":"С.-Петербург", "Южно-Сахалинск":"Ю.-Сахалинск"}
+    if visible_width(name)<=width:
+        return name
+    compact=aliases.get(name,name)
+    if visible_width(compact)>width:
+        compact={"Санкт-Петербург":"С.-Пб","Петропавловск-Камчатский":"П.-Камч.",
+                 "Южно-Сахалинск":"Ю.-Сах.", "Saint Petersburg":"St Petersburg",
+                 "Petropavlovsk-Kamchatsky":"P.-Kamch.", "Yuzhno-Sakhalinsk":"Y.-Sakhalinsk"}.get(name,compact)
+    return compact
+
+def wrap_cell(value, width):
+    """Wrap without dropping long addresses or status text."""
+    parts, part = [], ""
+    for c in clean_cell(value):
+        if c == "\n":
+            parts.append(part)
+            part = ""
+        elif visible_width(part+c) > width and part:
+            parts.append(part)
+            part = c
+        else:
+            part += c
+    parts.append(part)
+    return parts
+
+def line(width=None):
+    print(paint("─" * (width or WIDTH), "90"), flush=True)
+
+def section(title):
+    print()
+    for chunk in wrap_cell("  ━━  "+tr(title),WIDTH):
+        print(paint(chunk, "1;36"))
+    line()
+
+class Table:
+    """Fixed columns with terminal-width-aware wrapping; ANSI applied after padding."""
+    def __init__(self, headers, ideal, minimum, right=(), width=None, compact=False):
+        self.headers = [clean_cell(tr(x)) for x in headers]
+        headers = self.headers
+        if not headers or len(headers)!=len(ideal) or len(headers)!=len(minimum) or any(m<1 or i<m for i,m in zip(ideal,minimum)):
+            raise ValueError("Invalid table geometry")
+        self.widths = list(ideal)
+        self.right = set(right)
+        self.limit = WIDTH if width is None else width
+        self.compact=compact
+        self.separator = "  " if compact else " │ "
+        sep_width = visible_width(self.separator)*(len(headers)-1)+(0 if compact else 4)
+        self.vertical = sum(minimum)+sep_width > self.limit
+        while not self.vertical and sum(self.widths)+sep_width > self.limit:
+            pos = max(range(len(headers)), key=lambda i:self.widths[i]-minimum[i])
+            self.widths[pos] -= 1
+        if not self.vertical and not compact:
+            extra = self.limit - sum(self.widths)-sep_width
+            flexible = max(range(len(headers)),key=lambda i:ideal[i])
+            self.widths[flexible] += extra
+        self.total = sum(self.widths)+sep_width
+
+    def rule(self, left="├", middle="┼", right="┤"):
+        if not self.vertical:
+            if self.compact:
+                if left=="├":
+                    line(self.total)
+            else:
+                print(paint(left+middle.join("─"*(w+2) for w in self.widths)+right, "90"), flush=True)
+
+    def start(self):
+        if not self.vertical:
+            self.rule("┌","┬","┐")
+            self.row([(h,"1;36") for h in self.headers])
+            self.rule()
+
+    def render(self, cells):
+        values = [(clean_cell(tr(c[0])),c[1]) if isinstance(c,tuple) else (clean_cell(tr(c)),"") for c in cells]
+        if len(values) != len(self.headers):
+            raise ValueError("Неверное количество столбцов")
+        if self.vertical:
+            return [paint(chunk,color) if color else chunk
+                    for header,(value,color) in zip(self.headers,values)
+                    for chunk in wrap_cell(header+": "+str(value), self.limit)]
+        result = []
+        def fit(value,w,h,i):
+            value = compact_city(value,w) if h in ("Город","Лучший регион") else value
+            if i in self.right and visible_width(str(value))>w and re.fullmatch(r"[0-9 ]+(?:,[0-9]+)?%?",str(value)):
+                plain = str(value).replace(" ","")
+                if len(plain)<=w:
+                    return plain
+                suffix = "%" if plain.endswith("%") else ""
+                return f"{float(plain.rstrip('%').replace(',','.')):.1e}"+suffix
+            return value
+        chunks = [wrap_cell(fit(value,w,h,i),w)
+                  for i,((value,_),w,h) in enumerate(zip(values,self.widths,self.headers))]
+        for idx in range(max(map(len,chunks))):
+            fields = []
+            for j,(parts,w,(_,color)) in enumerate(zip(chunks,self.widths,values)):
+                value = pad(parts[idx] if idx<len(parts) else "", w, "right" if j in self.right else "left")
+                fields.append(paint(value,color) if color else value)
+            joined=paint(self.separator,"90").join(fields)
+            result.append(joined if self.compact else paint("│ ","90")+joined+paint(" │","90"))
+        return result
+
+    def row(self, cells):
+        for row in self.render(cells):
+            print(row, flush=True)
+        if self.vertical:
+            line(self.limit)
+
+    def finish(self):
+        self.rule("└","┴","┘")
+# END GENERATED TERMINAL UI
+WIDTH=int(sys.argv[1])
+COLOR=sys.argv[2]=='1'
+tr=str
+path=sys.argv[3]
+spec=sys.argv[4:]
+headers=spec[::3]; ideal=list(map(int,spec[1::3])); minimum=list(map(int,spec[2::3]))
+with open(path,'rb') as f: fields=f.read().decode('utf-8',errors='replace').split(chr(0))
+if fields and fields[-1]=='': fields.pop()
+table=Table(headers,ideal,minimum)
+table.start()
+stride=2*len(headers)
+for i in range(0,len(fields),stride):
+    row=fields[i:i+stride]
+    if len(row)!=stride: raise SystemExit('Incomplete terminal table row')
+    cells=[]
+    for val,color in zip(row[::2],row[1::2]):
+        # Accept only ANSI palette values generated by the shell itself.
+        m=re.fullmatch(r'\x1b\[([0-9;]+)m',color)
+        cells.append((val,m.group(1) if m else ''))
+    table.row(cells)
+table.finish()
+PYUI
+ local result=$?
+ rm -f -- "$ui_file"; ui_file=
+ return "$result"
 }
 ui_start(){
- # header, ideal width, minimum width triples.
  ui_close
- ui_headers=(); ui_widths=(); ui_minimum=()
- local i sum=0 minimum=0 largest=0 best delta
- while (($#)); do
-  ui_headers+=("$1"); ui_widths+=("$2"); ui_minimum+=("$3"); shift 3
- done
- local sep=$((3*(${#ui_headers[@]}-1)+4))
- for ((i=0;i<${#ui_headers[@]};i++)); do
-  sum=$((sum+ui_widths[i])); minimum=$((minimum+ui_minimum[i]))
-  ((ui_widths[i]>ui_widths[largest])) && largest=$i
- done
- ui_vertical=0; ui_table=1
- if ((minimum+sep>UI_COLS)); then ui_vertical=1; return 0; fi
- while ((sum+sep>UI_COLS)); do
-  best=0; delta=-1
-  for ((i=0;i<${#ui_widths[@]};i++)); do
-   if ((ui_widths[i]-ui_minimum[i]>delta)); then best=$i; delta=$((ui_widths[i]-ui_minimum[i])); fi
-  done
-  ui_widths[best]=$((ui_widths[best]-1)); sum=$((sum-1))
- done
- ui_widths[largest]=$((ui_widths[largest]+UI_COLS-sum-sep))
- ui_rule '┌' '┬' '┐'
- local args=(); for i in "${ui_headers[@]}"; do args+=("$i" "$CY"); done
- ui_cells "${args[@]}"
- ui_rule '├' '┼' '┤'
+ ui_spec=("$@")
+ ui_file=$(mktemp) || exit 1
+ ui_table=1
 }
 ui_cells(){
- local vals=() colors=() i more=1 value
- while (($#)); do vals+=("$(ui_clean "$1")"); colors+=("$2"); shift 2; done
- if ((ui_vertical)); then
-  for ((i=0;i<${#vals[@]};i++)); do ui_note "${ui_headers[i]}: ${vals[i]}" "${colors[i]}"; done
-  printf '%s%s%s\n' "$DM" "$(ui_repeat '─' "$UI_COLS")" "$R"
-  return 0
- fi
- while ((more)); do
-  more=0
-  printf '%s│ %s' "$DM" "$R"
-  for ((i=0;i<${#vals[@]};i++)); do
-   ((i==0)) || printf '%s │ %s' "$DM" "$R"
-   ui_chunk "${vals[i]}" "${ui_widths[i]}"
-   printf '%s%s%*s%s' "${colors[i]}" "$CHUNK" "$((ui_widths[i]-CHUNK_WIDTH))" '' "$R"
-   vals[i]=${vals[i]:${#CHUNK}}
-   [ -z "${vals[i]}" ] || more=1
-  done
-  printf '%s │%s\n' "$DM" "$R"
- done
+ [ "$ui_table" -eq 1 ] || return 1
+ printf '%s\0' "$@" >> "$ui_file"
 }
 ui_kv(){
  [ "$ui_table" -eq 1 ] || ui_start "$(say 'Параметр' 'Parameter')" 30 14 "$(say 'Значение' 'Value')" 48 12
@@ -559,7 +675,7 @@ sys(){ sysctl -n "$1" 2>/dev/null || echo unknown; }
 mod(){ if [ -d "/sys/module/$1" ]; then echo loaded; elif has modinfo && modinfo "$1" >/dev/null 2>&1; then echo available; else echo 'not detected'; fi; }
 ipcheck(){ curl_probe "-$1" -fsSL --connect-timeout 3 --max-time 6 "https://api$1.ipify.org" 2>/dev/null | tr -d '\r\n' || true; }
 valid(){ if [ "$1" = 4 ]; then [[ "$2" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]]; else [[ "$2" == *:* ]]; fi; }
-tmp=$(mktemp); trap 'rm -f -- "$tmp"' EXIT
+tmp=$(mktemp); trap 'rm -f -- "$tmp" "${ui_file:-}" "${probe_file:-}"' EXIT
 rec(){ printf '%s\t%s\t%s\n' "$1" "$2" "$(date -u '+%Y-%m-%dT%H:%M:%SZ')" >> "$tmp"; }
 fio_size=128M; fio_seconds=6; fio_min_kib=300000; bench_seconds=4; crypto_seconds=2; dl_bytes=25000000; up_mib=10
 if [ "$mode" = max ]; then
@@ -1010,7 +1126,7 @@ if [ "$services_level" != none ] && has python3; then
  live=0
  if [ -t 2 ] && [ "$no_live" = 0 ] && [ "${TERM:-}" != dumb ]; then live=1; fi
  probe_file=$(mktemp) || exit 1
- trap 'rm -f -- "$tmp" "${probe_file:-}"' EXIT
+ trap 'rm -f -- "$tmp" "${ui_file:-}" "${probe_file:-}"' EXIT
  python3 - "$level" "${families[*]}" "$bind" "$proxy" "$service_timeout" "$addr4" "$addr6" "$live" > "$probe_file" <<'PYPROBES'
 # BEGIN GENERATED SERVICE PROBES
 """Independent, unauthenticated service observations; no remote code execution."""
@@ -1024,7 +1140,7 @@ import re
 import sys
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from html.parser import HTMLParser
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
@@ -1198,6 +1314,112 @@ for s,l,u,n in [
 ]:
     CATALOG.append(P(s,l,'landing',u,'http','availability',n))
 
+
+# Only public, read-only provider metadata endpoints. Do not copy credential,
+# device-registration, playback token or login attempts from upstream scripts.
+# Alternate methods run independently even if a landing page has answered.
+CATALOG += [
+ P('abema','ABEMA','ip_check','https://api.abema.io/v1/ip/check?device=android','field',n=3,path='isoCountryCode'),
+ P('dazn','DAZN','startup','https://startup.core.indazn.com/misl/v5/Startup','json',n=3,path='Region.GeolocatedCountry',
+   data=json.dumps({'LandingPageKey':'generic','Languages':'en','Platform':'web','PlatformAttributes':{},'Manufacturer':'','PromoCode':'','Version':'2'}),
+   headers=('Content-Type: application/json',)),
+ P('sling','Sling TV','geo','https://p-geo.movetv.com/geo','json',n=3,path='country'),
+ P('iqiyi','iQIYI','client_header','https://www.iq.com/','header',n=3,path=r'(?im)^x-custom-client-ip:[^\r\n]*:([A-Z]{2})\s*$'),
+ P('catchplay','Catchplay+','geo','https://sunapi.catchplay.com/geo','field',n=3,path='isoCode'),
+ P('hboasia','HBO GO Asia','geog','https://api2.hbogoasia.com/v1/geog','field',n=3,path='country'),
+ P('francetv','France TV','edge_geo','https://geo-info.ftven.fr/ws/edgescape.json','json',n=3,path='reponse.geo_info.country_code'),
+ P('tvb','TVBAnywhere','geoip','https://uapisfm.tvbanywhere.com.sg/geoip/check/platform/android','json',n=3,path='country'),
+ P('sbs','SBS on Demand','network','https://www.sbs.com.au/api/v3/network','field',n=3,path='country_code'),
+ P('crackle','Crackle','region_header','https://prod-api.crackle.com/appconfig','header',n=3,path=r'(?im)^x-crackle-region:\s*([A-Z]{2})\s*$'),
+ P('nhk','NHK+','geoip','https://location-plus.nhk.jp/geoip/area.json','field',n=3,path='country_code'),
+ P('bilibili','Bilibili','zone','https://api.bilibili.com/x/web-interface/zone','bilibili',n=3),
+ P('fubo','Fubo','location','https://api.fubo.tv/v3/location','field',n=3,path='country_code2',headers=('Origin: https://www.fubo.tv','Referer: https://www.fubo.tv/')),
+ P('rakuten','Rakuten TV','market','https://gizmo.rakuten.tv/v3/me/start?device_identifier=web','field',n=3,path='iso3166_code'),
+ P('mytv','myTV SUPER','session_region','https://www.mytvsuper.com/api/auth/getSession/self/','field',n=3,path='country_code'),
+ P('hotstar','JioHotstar','geo_cookie','https://www.hotstar.com/','cookie',n=3,path=r'(?im)^set-cookie:[^\r\n]*?\bgeo=([A-Z]{2})(?:[,;\s]|$)'),
+ P('zee5','ZEE5','country_cookie','https://www.zee5.com/','cookie',n=3,path=r'(?im)^set-cookie:[^\r\n]*?\bcountry=([A-Z]{2})(?:[;,\s]|$)'),
+ P('eurosport','Eurosport','country_cookie','https://www.eurosport.com/','cookie',n=3,path=r'(?im)^set-cookie:[^\r\n]*?\beurosport_country_code=([A-Z]{2})(?:[;,\s]|$)'),
+ P('skyshowtime','SkyShowtime','active_territory','https://www.skyshowtime.com/','cookie',n=3,path=r'(?im)^set-cookie:[^\r\n]*?\bactiveTerritory=([A-Z]{2})(?:[;,\s]|$)'),
+ P('discovery','Discovery+','territory','https://global-prod.disco-api.com/bootstrapInfo','field',n=3,path='mainTerritoryCode'),
+ P('sonyliv','SonyLIV','user_location','https://apiv2.sonyliv.com/AGL/1.4/A/ENG/WEB/ALL/USER/ULD','field',n=3,path='country_code'),
+ P('youtube_music','YouTube Music','page_region','https://music.youtube.com/','regex',path=r'"INNERTUBE_CONTEXT_GL"\s*:\s*"([A-Z]{2})"'),
+ P('youtube_premium','YouTube Premium','page_region','https://www.youtube.com/premium','regex',path=r'"INNERTUBE_CONTEXT_GL"\s*:\s*"([A-Z]{2})"'),
+ P('sora','Sora','web','https://sora.com/','http','availability',2),
+ P('chatgpt','ChatGPT','edge_client_location','https://chatgpt.com/cdn-cgi/trace','regex','service_edge_geo',2,path=r'(?m)^loc=([A-Z]{2})$'),
+ P('claude','Claude','edge_client_location','https://claude.ai/cdn-cgi/trace','regex','service_edge_geo',2,path=r'(?m)^loc=([A-Z]{2})$'),
+ P('sora','Sora','edge_client_location','https://sora.com/cdn-cgi/trace','regex','service_edge_geo',2,path=r'(?m)^loc=([A-Z]{2})$'),
+ P('chatgpt','ChatGPT','compliance','https://api.openai.com/compliance/cookie_requirements','http','availability',2),
+ P('grok','Grok','web_region','https://grok.com/','response_region',n=2),
+ P('claude','Claude','bootstrap_country','https://claude.ai/api/bootstrap','response_region',n=2),
+]
+# Geographic breadth from the regional references; country parsing is attempted
+# for each actual service response, not inferred from its brand, domain or market.
+for s,l,u in [
+ ('britbox','BritBox','https://www.britbox.com/'),('channel4','Channel 4','https://www.channel4.com/'),
+ ('rai','RaiPlay','https://www.raiplay.it/'),('skygo','Sky Go','https://www.sky.com/watch/sky-go'),
+ ('dmm','DMM TV','https://tv.dmm.com/'),('unext','U-NEXT','https://video.unext.jp/'),
+ ('hulu_jp','Hulu Japan','https://www.hulu.jp/'),('radiko','Radiko','https://radiko.jp/'),
+ ('wowow','WOWOW','https://www.wowow.co.jp/'),('fod','FOD','https://fod.fujitv.co.jp/'),
+ ('lemino','Lemino','https://lemino.docomo.ne.jp/'),('kktv','KKTV','https://www.kktv.me/'),
+ ('litv','LiTV','https://www.litv.tv/'),('hami','Hami Video','https://hamivideo.hinet.net/'),
+ ('bahamut','Bahamut Anime','https://ani.gamer.com.tw/'),('linetv','LINE TV','https://www.linetv.tw/'),
+ ('viutv','ViuTV','https://viu.tv/'),('nowe','Now E','https://www.nowe.com/'),
+ ('naver','Naver TV','https://tv.naver.com/'),('soop','SOOP / Afreeca','https://www.sooplive.co.kr/'),
+ ('kocowa','KOCOWA','https://www.kocowa.com/'),('watcha','Watcha','https://watcha.com/'),
+ ('binge','Binge','https://binge.com.au/'),('abciview','ABC iview','https://iview.abc.net.au/'),
+ ('7plus','7plus','https://7plus.com.au/'),('neon','Neon','https://www.neontv.co.nz/'),
+ ('skynz','Sky NZ','https://www.sky.co.nz/'),('threenow','ThreeNow','https://www.threenow.co.nz/'),
+ ('kayo','Kayo Sports','https://kayosports.com.au/'),('directvgo','DGO','https://www.directvgo.com/'),
+ ('mewatch','meWATCH','https://www.mewatch.sg/'),('vidio','Vidio','https://www.vidio.com/'),
+ ('trueid','TrueID','https://www.trueid.net/'),('aisplay','AIS PLAY','https://aisplay.ais.co.th/'),
+ ('tv360','TV360','https://tv360.vn/'),('myvideo','MyVideo','https://www.myvideo.net.tw/'),
+ ('viaplay','Viaplay','https://viaplay.com/'),('molotov','Molotov','https://www.molotov.tv/'),
+ ('zdf','ZDF','https://www.zdf.de/'),('nlziet','NLZIET','https://www.nlziet.nl/'),
+ ('videoland','Videoland','https://www.videoland.com/'),('npo','NPO Start','https://npo.nl/start'),
+ ('movistar','Movistar Plus+','https://www.movistarplus.es/'),('tubi','Tubi','https://tubitv.com/'),
+ ('pluto','Pluto TV','https://pluto.tv/'),('philo','Philo','https://www.philo.com/'),
+ ('starz','Starz','https://www.starz.com/'),('shudder','Shudder','https://www.shudder.com/'),
+ ('amcplus','AMC+','https://www.amcplus.com/'),('fox','FOX','https://www.fox.com/'),
+ ('cbcg','CBC Gem','https://gem.cbc.ca/'),('acorn','Acorn TV','https://acorn.tv/'),
+ ('dstv','DStv','https://www.dstv.com/'),('bein','beIN Sports','https://www.beinsports.com/'),
+ ('setanta','Setanta Sports','https://setantasports.com/'),('nfl','NFL+','https://www.nfl.com/plus'),
+ ('megogo','MEGOGO','https://megogo.net/'),('amediateka','Amediateka','https://www.amediateka.ru/'),
+ ('yandex_music','Yandex Music','https://music.yandex.ru/'),('sound','Zvuk','https://zvuk.com/'),
+ ('vk_music','VK Music','https://music.vk.com/'),('telegram','Telegram Web','https://web.telegram.org/'),
+ ('discord','Discord','https://discord.com/'),('x','X','https://x.com/'),
+ ('instagram','Instagram','https://www.instagram.com/'),('facebook','Facebook','https://www.facebook.com/'),
+ ('threads','Threads','https://www.threads.net/'),('github','GitHub','https://github.com/'),
+ ('google_drive','Google Drive','https://drive.google.com/'),('google_maps','Google Maps','https://maps.google.com/'),
+ ('gmail','Gmail','https://mail.google.com/'),('google_news','Google News','https://news.google.com/'),
+ ('google_shopping','Google Shopping','https://shopping.google.com/'),('google_translate','Google Translate','https://translate.google.com/'),
+ ('huggingface','Hugging Face','https://huggingface.co/'),('poe','Poe','https://poe.com/'),
+ ('meta_ai','Meta AI','https://www.meta.ai/'),('kimi','Kimi','https://www.kimi.com/'),
+ ('qwen_web','Qwen Web','https://chat.qwen.ai/'),('glm','GLM','https://chat.z.ai/'),
+ ('minimax','MiniMax','https://www.minimax.io/'),('doubao','Doubao','https://www.doubao.com/'),
+]:
+    CATALOG.append(P(s,l,'landing',u,'http','availability',3))
+
+# Response-derived region attempts use a single request for both observations.
+# A generic language, storefront link, country catalogue, CDN PoP, ccTLD or
+# location of another service is deliberately never accepted.
+REGION_JSON_PATHS=('client.country','client.countryCode','client.country_code',
+    'client.location.country','client.location.country_code','request.country','request.countryCode',
+    'request.country_code','request.geolocation.country','geo.countryCode','geo.country_code',
+    'geolocation.country','geolocation.countryCode','visitor.country','visitor.countryCode',
+    'session.countryCode','session.location.countryCode','user.countryCode',
+    'clientCountry','clientCountryCode','client_country','client_country_code','requestCountry',
+    'requestCountryCode','request_country','request_country_code','visitorCountry',
+    'visitorCountryCode','visitor_country','userCountry','userCountryCode','ipCountry',
+    'ipCountryCode','ip_country','ip_country_code','geoLocationCountryCode','geolocatedCountry',
+    'GeolocatedCountry','currentLocationTerritory')
+REGION_CONTEXT_FIELDS=('clientCountry','clientCountryCode','client_country','client_country_code',
+    'requestCountry','requestCountryCode','request_country','request_country_code',
+    'visitorCountry','visitorCountryCode','visitor_country','ipCountry','ipCountryCode',
+    'ip_country','ip_country_code','geoLocationCountryCode','geolocatedCountry',
+    'GeolocatedCountry','currentLocationTerritory')
+REGION_HEADERS=('x-client-country','x-client-country-code','x-visitor-country',
+    'x-visitor-country-code','x-request-country','x-request-country-code','x-ip-country','x-ip-country-code')
+
 # Explicit-IP databases. These never fill missing service country markers.
 GEO = [
  ('country_is','country.is','https://api.country.is/{ip}','country'),
@@ -1209,7 +1431,9 @@ GEO = [
  ('ipwho','ipwho.is','https://ipwho.is/{ip}','country_code'),
  ('ip2location','IP2Location','https://api.ip2location.io/?ip={ip}','country_code'),
  ('ipapi_demo','IP-API demo','https://demo.ip-api.com/json/{ip}','countryCode'),
- ('ripe','RIPE registry','https://stat.ripe.net/data/rir-geo/data.json?resource={ip}','data.located_resources.0.locations.0.country'),
+ ('ripe','RIPE registry','https://rdap.db.ripe.net/ip/{ip}','country'),
+ ('ipbase','IPbase','https://api.ipbase.com/v2/info?ip={ip}','data.location.country.alpha2'),
+ ('rdap','RDAP registry','https://rdap.org/ip/{ip}','country'),
 ]
 
 def extract(p,body,headers,effective=None):
@@ -1218,9 +1442,33 @@ def extract(p,body,headers,effective=None):
     if p.parser=='json':
         val=at(obj,p.path)
         if p.kind in ('geoip','registry') and isinstance(obj,dict) and (obj.get('success') is False or obj.get('error')): return None,None,None
+        if p.service=='ipapi_is':
+            val=val or at(obj,'location.country_code')
         if p.service=='claude':
             val=val or at(obj,'country') or at(obj,'region.country')
         city=at(obj,'city') or at(obj,'location.city')
+    elif p.parser=='field':
+        # A provider-specific documented key, reject disagreements anywhere.
+        val=match(r'"'+re.escape(p.path)+r'"\s*:\s*"([^"]{1,80})"',body)
+    elif p.parser=='header':
+        val=match(p.path,headers)
+    elif p.parser=='bilibili':
+        val={86:'CN',886:'TW',852:'HK',853:'MO'}.get(at(obj,'data.country_code'))
+        if not val:
+            val=at(obj,'data.country')
+            val={'中国':'CN','中国大陆':'CN','中国台湾':'TW','中国香港':'HK','中国澳门':'MO'}.get(val,val)
+    elif p.parser=='response_region':
+        values=[]
+        for path in REGION_JSON_PATHS:
+            v=at(obj,path)
+            if isinstance(v,dict): v=v.get('id') or v.get('code')
+            values.append(v)
+        for key in REGION_CONTEXT_FIELDS:
+            values.extend(re.findall(r'"'+re.escape(key)+r'"\s*:\s*"([^"]{1,80})"',body))
+        for key in REGION_HEADERS:
+            values.extend(re.findall(r'(?im)^'+re.escape(key)+r':\s*([^\r\n]+)',headers))
+        codes={country(x) for x in values if country(x)}
+        val=next(iter(codes)) if len(codes)==1 else None
     elif p.parser=='regex':
         val=match(p.path,body)
     elif p.parser=='cookie':
@@ -1277,15 +1525,15 @@ BLOCK=('unsupported_country_region_territory','country, region, or territory not
 def classify(p,family,code,body,headers,error=None,ms=None,effective=None,proxy=False,transport='native'):
     r=dict(service=p.service,label=p.label,method=p.method,kind=p.kind,source=p.url,http_method='POST' if p.data else 'GET',
            country=None,city=None,node=None,ip_version=family,family='IPv'+str(family),http_status=code,
-           latency_ms=ms,status='unknown',error=error,parser_version='2',effective_url=effective,
-           family_verified=not proxy,signal_scope=('edge' if p.kind=='cdn' else ('explicit_ip_database' if p.method=='explicit_ip' else 'provider_observed_location') if p.kind=='geoip' else 'registration' if p.kind=='registry' else 'observed_exit' if p.kind=='egress' else 'http_only' if p.kind=='availability' else 'service_signaled_region'),transport=transport,checked_at_utc=dt.datetime.now(dt.timezone.utc).isoformat())
+           latency_ms=ms,status='unknown',error=error,parser_version='3',effective_url=effective,
+           family_verified=not proxy,transport_family=family,signal_scope=('service_edge_client_location' if p.kind=='service_edge_geo' else 'edge' if p.kind=='cdn' else ('explicit_ip_database' if p.method=='explicit_ip' else 'provider_observed_location') if p.kind=='geoip' else 'registration' if p.kind=='registry' else 'observed_exit' if p.kind=='egress' else 'http_only' if p.kind=='availability' else 'service_signaled_region'),transport=transport,checked_at_utc=dt.datetime.now(dt.timezone.utc).isoformat())
     # Redirect query strings can contain ephemeral identifiers; export only origin/path.
     if effective:
         u=urlsplit(effective)
         r['effective_url']=urlunsplit((u.scheme,u.netloc,u.path,'',''))
     obj=decode(body)
     observed=at(obj,'ip') or at(obj,'query') or at(obj,'client.ip') or at(obj,'location.ip')
-    if p.service.startswith('cloudflare_'):
+    if p.service.startswith('cloudflare_') or p.kind=='service_edge_geo':
         observed=match(r'(?m)^ip=([^\r\n]+)$',body)
     try: r['observed_ip']=str(ipaddress.ip_address(observed))
     except (ValueError,TypeError): r['observed_ip']=None
@@ -1318,6 +1566,12 @@ def classify(p,family,code,body,headers,error=None,ms=None,effective=None,proxy=
         return r
     if code in (401,403,429) or not code or not (200<=code<300 or (p.service=='reddit' and code==404)):
         r['error']='http_'+str(code); return r
+    if p.parser=='response_region' and effective:
+        original=urlsplit(p.url).hostname or ''
+        final=urlsplit(effective).hostname or ''
+        # Only the exact host or a direct www/non-www counterpart.
+        if re.sub(r'^www\.', '',original)!=re.sub(r'^www\.', '',final):
+            r['error']='cross_origin_redirect'; return r
     try: c,city,node=extract(p,body,headers,effective)
     except (ValueError,TypeError,AttributeError,IndexError): c=city=node=None
     if c or node:
@@ -1327,7 +1581,8 @@ def classify(p,family,code,body,headers,error=None,ms=None,effective=None,proxy=
 
 class NativeHTTP:
     """libcurl easy API. Each request starts with a fresh handle, no cookie jar."""
-    def __init__(self):
+    def __init__(self,ca_file=None):
+        self.ca_file=ca_file
         lib=ctypes.util.find_library('curl')
         if not lib: raise RuntimeError('libcurl unavailable')
         self.lib=C.CDLL(lib)
@@ -1373,6 +1628,7 @@ class NativeHTTP:
                         (99,1),(155,timeout*1000),(156,min(4,timeout)*1000),(52,1),(68,4),
                         (181,2),(182,2),(10018,'Mozilla/5.0'),(10102,''),(20011,on_body),(20079,on_header)]:
                 opt(k,v)
+            if self.ca_file: opt(10065,self.ca_file)
             if bind: opt(10062,bind)
             for h in ('Accept-Language: en-US',*p.headers):
                 new=lib.curl_slist_append(slist,h.encode())
@@ -1394,34 +1650,70 @@ class NativeHTTP:
             if slist: lib.curl_slist_free_all(slist)
 
 def execute(p,family,http,bind='',proxy='',timeout=8,fixture=None):
+    transport_family=family
     if fixture is not None:
         data=fixture.get(p.service+'/'+p.method+'/'+str(family),fixture.get(p.service+'/'+p.method,{}))
-        args=(data.get('code'),data.get('body',''),data.get('headers',''),data.get('error','fixture_missing' if not data else None),0,p.url)
+        args=(data.get('code'),data.get('body',''),data.get('headers',''),data.get('error','fixture_missing' if not data else None),0,data.get('effective_url',p.url))
     elif http is None:
         args=(None,'','','libcurl_unavailable',None,None)
     else:
         args=http.request(p,family,bind,proxy,timeout)
-    return classify(p,family,*args,proxy=bool(proxy),transport='fixture' if fixture is not None else 'native')
+        # Some databases accept an explicitly named IPv6 target but only
+        # expose IPv4 transport. Never use this fallback for service probes.
+        if (p.method=='explicit_ip' and family==6 and not bind and not proxy
+                and p.service in ('ipinfo','ipapi_co','ipapi_is') and args[3]):
+            args=http.request(p,4,'','',timeout)
+            transport_family=4
+    opts=dict(proxy=bool(proxy),transport='fixture' if fixture is not None else 'native')
+    primary=classify(p,family,*args,**opts)
+    primary['transport_family']=transport_family
+    if transport_family!=family: primary['family_verified']=False
+    if p.kind=='availability':
+        regional=replace(p,kind='service_region',method=p.method+'_region',parser='response_region')
+        return [primary,classify(regional,family,*args,**opts)]
+    return [primary]
 
 def run(level,families,bind,proxy,timeout,addresses,emit,progress=lambda done,total:None,fixture=None):
     selected=[(p,f) for p in CATALOG if p.level<=level for f in families]
-    if level>=2:
-        for f in families:
-            try: addr=ipaddress.ip_address(addresses.get(f,''))
-            except ValueError: continue
-            if addr.version!=f or proxy: continue
-            for s,l,u,path in GEO:
-                p=P(s,l,'explicit_ip',u.format(ip=addr),'json','registry' if s=='ripe' else 'geoip',path=path)
-                selected.append((p,f))
+    egress=[(p,f) for p,f in selected if p.kind=='egress']
+    remaining=[(p,f) for p,f in selected if p.kind!='egress']
     try: http=NativeHTTP() if fixture is None else None
     except (OSError,RuntimeError): http=None
-    results=[None]*len(selected)
+
+    def safe_execute(p,f):
+        try:return execute(p,f,http,bind,proxy,timeout,fixture)
+        except Exception:
+            records=execute(p,f,None,bind,proxy,timeout,fixture={})
+            for r in records: r.update(error='probe_internal_error',transport='native' if fixture is None else 'fixture')
+            return records
+
+    # Discover observed exits first, including disagreement between providers.
+    # Limit explicit database lookups to two distinct addresses per family.
     with ThreadPoolExecutor(max_workers=8) as pool:
-        pending={pool.submit(execute,p,f,http,bind,proxy,timeout,fixture):i for i,(p,f) in enumerate(selected)}
-        for done,job in enumerate(as_completed(pending),1):
+        initial=list(pool.map(lambda job:safe_execute(*job),egress))
+        if level>=2 and not proxy:
+            for f in families:
+                candidates=[addresses.get(f,'')]+[r['observed_ip'] for group in initial for r in group
+                    if r['ip_version']==f and r['status']=='ip_observed' and r['family_verified']]
+                valid=[]
+                for candidate in candidates:
+                    try:addr=ipaddress.ip_address(candidate)
+                    except (ValueError,TypeError):continue
+                    if addr.version==f and addr not in valid:valid.append(addr)
+                for addr in valid[:2]:
+                    for s,l,u,path in GEO:
+                        label=l+(' · '+str(addr) if len(valid)>1 else '')
+                        p=P(s,label,'explicit_ip',u.format(ip=addr),'json','registry' if s in ('ripe','rdap') else 'geoip',path=path)
+                        remaining.append((p,f))
+        total=len(egress)+len(remaining)
+        progress(len(egress),total)
+        results=[None]*len(remaining)
+        pending={pool.submit(safe_execute,p,f):i for i,(p,f) in enumerate(remaining)}
+        for done,job in enumerate(as_completed(pending),len(egress)+1):
             results[pending[job]]=job.result()
-            progress(done,len(selected))
-    for r in results: emit(r)
+            progress(done,total)
+    for records in initial+results:
+        for r in records:emit(r)
 
 def main():
     level,families,bind,proxy,timeout,addr4,addr6,live=sys.argv[1:]
@@ -1454,10 +1746,11 @@ PYPROBES
    ui_close
    case "$label" in
     egress) ui_note "$(say 'Наблюдаемые исходящие IP' 'Observed egress addresses')" "$CY";;
-    service_region) ui_note "$(say 'Регионы сервисов' 'Service regions')" "$CY";;
+    service_region) ui_note "$(say 'Регионы сервисов / HTTP' 'Service regions / HTTP')" "$CY";;
     availability) ui_note "$(say 'HTTP / доступность (без аккаунта)' 'HTTP / availability (no account)')" "$CY";;
     geoip) ui_note "$(say 'GeoIP — адрес / наблюдение провайдера' 'GeoIP — explicit IP / provider observation')" "$CY";;
     registry) ui_note "$(say 'Регистрация сети' 'Network registration')" "$CY";;
+    service_edge_geo) ui_note "$(say 'Геолокация клиента на edge сервиса' 'Service edge client geolocation')" "$CY";;
     cdn) ui_note CDN "$CY";;
    esac
    svc_headers=("$(say 'Сервис' 'Service')" 29 14)
@@ -1479,10 +1772,14 @@ from collections import defaultdict
 path,lang,verbose=sys.argv[1:]
 def tr(ru,en): return ru if lang=='ru' else en
 groups=defaultdict(dict)
+labels={}
 for line in open(path,encoding='utf-8'):
  r=json.loads(line)
  kind=r['kind']
- label=r['label']+(' · '+r['method'] if verbose=='1' else '')
+ if verbose!='1' and kind in ('service_region','availability'):
+  kind='service_region'
+  label=labels.setdefault(r['service'],r['label'])
+ else: label=r['label']+(' · '+r['method'] if verbose=='1' else '')
  key=(r['service'],label)
  groups[kind].setdefault(key,defaultdict(list))[r['ip_version']].append(r)
 def view(rows):
@@ -1492,20 +1789,27 @@ def view(rows):
  nodes=sorted({r['node'] for r in rows if r['node']})
  suffix=('*' if not all(r['family_verified'] for r in rows) else '')
  ips=sorted({r['observed_ip'] for r in rows if r['kind']=='egress' and r['status']=='ip_observed'})
+ availability=[r for r in rows if r['kind']=='availability']
+ regional=[r for r in rows if r['kind']=='service_region']
  if ips: value='✓ '+', '.join(ips)+suffix
  elif countries:
   value=('✓ ' if len(countries)==1 else '— ')+ '/'.join(countries)+suffix
   if cities:value+=' · '+', '.join(cities)
  elif nodes: value='○ '+', '.join(nodes)+suffix
- elif any(r['status']=='region_rejected' for r in rows):value='✕ '+tr('регион','region')+suffix
- elif any(r['status']=='auth_required' for r in rows):value='○ HTTP 401'+suffix
- elif any(r['status']=='http_reachable' for r in rows):value='○ HTTP '+str(next(r['http_status'] for r in rows if r['status']=='http_reachable'))+suffix
  else:value='—'+suffix
+ if availability:
+  states={r['status'] for r in availability}
+  if 'region_rejected' in states:
+   outcome='✕ '+tr('регион','region')
+  elif 'auth_required' in states:outcome='○ HTTP 401'
+  elif 'http_reachable' in states:outcome='○ HTTP '+str(next(r['http_status'] for r in availability if r['status']=='http_reachable'))
+  else:outcome='— HTTP'
+  value=(value+' · '+outcome) if regional else outcome+suffix
  if verbose=='1':
   r=rows[0];value+=' · '+str(r['http_status'] or '—')+' · '+(str(r['latency_ms'])+' ms' if r['latency_ms'] is not None else '—')
   if r['error']:value+=' · '+r['error']
  return value.replace('\t',' ').replace('\n',' ')
-for kind in ('egress','service_region','availability','geoip','registry','cdn'):
+for kind in ('egress','service_region','availability','service_edge_geo','geoip','registry','cdn'):
  if not groups[kind]:continue
  print('section',kind,'—','—',sep='\t')
  for (_,label),families in groups[kind].items():
@@ -1526,7 +1830,7 @@ PYEXIT
  fi
  rm -f -- "$probe_file"
  ui_note "$(say '✓ наблюдаемый маркер; ○ ответ HTTP/CDN; — неизвестно. Доступ к модели, подписке и видео не подтверждён.' '✓ observed marker; ○ HTTP/CDN response; — unknown. Model, subscription and playback access not verified.')" "$DM"
- [ -z "$proxy" ] || ui_note "$(say '* Семейство выхода SOCKS не подтверждено.' '* SOCKS exit family not verified.')" "$YL"
+ [ -z "$proxy" ] || ui_note "$(say '* Семейство выхода SOCKS или транспорта запроса не подтверждено.' '* SOCKS exit or query transport family unverified.')" "$YL"
 elif [ "$services_level" = none ]; then
  row 'Сервисы' "$(say 'отключены' 'disabled')"
 else
@@ -1628,14 +1932,27 @@ headr 09 'FINAL SUMMARY'
 awg_status=$(mod amneziawg)
 ip6_status=$(awk -F '\t' '$1=="ipv6"{v=$2} END{print v}' "$tmp")
 fw6=$(sys net.ipv6.conf.all.forwarding)
-checks_count=$(awk -F '\t' '$1=="probe_json" && $2 ~ /"kind":"service_region"/{n++} END{print n+0}' "$tmp")
-unknown_services=$(awk -F '\t' '$1=="probe_json" && $2 ~ /"kind":"service_region"/ && $2 ~ /"country":null/{n++} END{print n+0}' "$tmp")
+read -r checks_count unknown_services < <(python3 - "$tmp" <<'PYSUMMARY'
+import json,sys
+from collections import defaultdict
+groups=defaultdict(set)
+for line in open(sys.argv[1]):
+ parts=line.rstrip('\n').split('\t',2)
+ if len(parts)<2 or parts[0]!='probe_json':continue
+ r=json.loads(parts[1])
+ if r['kind']=='service_region':
+  codes=groups[(r['service'],r['ip_version'])]
+  if r['country']:codes.add(r['country'])
+print(len(groups),sum(len(codes)!=1 for codes in groups.values()))
+PYSUMMARY
+)
+
 if [ "$verbose" = 1 ]; then
- row 'Региональные проверки' "$((checks_count-unknown_services))/$checks_count $(say 'стран определено' 'countries identified')"
+ row 'Региональные проверки' "$((checks_count-unknown_services))/$checks_count $(say 'регионов сервис/IP определено' 'service/family regions identified')"
  row 'Время выполнения' "$((SECONDS-started_seconds)) $(say 'с' 's')"
  ui_close
 else
- ui_note "$((checks_count-unknown_services))/$checks_count $(say 'стран определено' 'countries identified') · $((SECONDS-started_seconds)) $(say 'с' 's')" "$CN"
+ ui_note "$((checks_count-unknown_services))/$checks_count $(say 'регионов сервис/IP определено' 'service/family regions identified') · $((SECONDS-started_seconds)) $(say 'с' 's')" "$CN"
 fi
 if [ "$awg_status" = 'not detected' ]; then
  ui_note "$(say 'AmneziaWG: модуль не обнаружен; это не доказывает несовместимость ядра.' 'AmneziaWG: module not detected; kernel compatibility is not established.')" "$YL"
@@ -1754,6 +2071,8 @@ obj={
   'service_http_checks':sum(c['id'] in ('service_http','availability') for c in checks),
   'service_region_checks':sum(c['id']=='service_region' for c in checks),
   'service_regions_identified':sum(c['id']=='service_region' and c.get('country') is not None for c in checks),
+  'services_tested':len({c.get('service') for c in checks if c['id']=='service_region'}),
+  'service_family_pairs':len({(c.get('service'),c.get('ip_version')) for c in checks if c['id']=='service_region'}),
   'model_access_verified':False,
   'global_quality_score':None,
   'fixture_mode':any(c.get('transport')=='fixture' for c in checks)

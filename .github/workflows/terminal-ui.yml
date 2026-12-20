@@ -5,12 +5,16 @@ on:
       - 'iperf-mts.sh'
       - 'tests/test_iperf_mts.py'
       - 'vps/**'
+      - 'common/**'
+      - 'tests/test_terminal_ui.py'
       - '.github/workflows/terminal-ui.yml'
   pull_request:
     paths:
       - 'iperf-mts.sh'
       - 'tests/test_iperf_mts.py'
       - 'vps/**'
+      - 'common/**'
+      - 'tests/test_terminal_ui.py'
       - '.github/workflows/terminal-ui.yml'
 jobs:
   terminal-tools:
@@ -21,13 +25,23 @@ jobs:
         run: |
           bash -n iperf-mts.sh
           bash -n vps/vps-audit.sh
+          python3 common/embed_terminal_ui.py --check
       - name: MTS iperf offline suite
         run: python3 -m unittest discover -s tests -p 'test_iperf_mts.py' -v
       - name: VPS native service probes
         run: |
           python3 vps/src/embed_probes.py --check
-          python3 -m unittest discover -s vps/tests -p test_service_probes.py -v
+          python3 -m unittest discover -s vps/tests -p 'test_*.py' -v
+          python3 -m unittest discover -s tests -p 'test_terminal_ui.py' -v
       - name: VPS audit offline suite
         run: bash vps/tests/test-vps-audit.sh
       - name: VPS interactive TTY wizard
         run: python3 vps/tests/test-tty.py
+  live-observations:
+    if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Public service observations (aggregate counts only)
+        run: python3 vps/tests/live_smoke.py

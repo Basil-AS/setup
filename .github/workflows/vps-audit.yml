@@ -3,10 +3,12 @@ on:
   push:
     paths:
       - 'vps/**'
+      - 'common/**'
       - '.github/workflows/vps-audit.yml'
   pull_request:
     paths:
       - 'vps/**'
+      - 'common/**'
       - '.github/workflows/vps-audit.yml'
 jobs:
   audit:
@@ -17,8 +19,9 @@ jobs:
         run: bash -n vps/vps-audit.sh
       - name: Native service probes
         run: |
+          python3 common/embed_terminal_ui.py --check
           python3 vps/src/embed_probes.py --check
-          python3 -m unittest discover -s vps/tests -p test_service_probes.py -v
+          python3 -m unittest discover -s vps/tests -p 'test_*.py' -v
       - name: Offline functional tests
         run: bash vps/tests/test-vps-audit.sh
       - name: VPS interactive TTY wizard
