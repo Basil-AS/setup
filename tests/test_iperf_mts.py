@@ -122,6 +122,12 @@ class TestMTS(unittest.TestCase):
             a=mts.interactive_menu(io.StringIO("\n"*5),network(),client_available=False)
         self.assertTrue(a.precheck)
         self.assertIn("не установлен",capture.getvalue())
+    def test_default_russian_and_explicit_locale(self):
+        for args,expected in [([], "Город"), (["--lang","auto"], "City"), (["--lang","en"], "City")]:
+            with patch.dict(os.environ, {"LC_ALL":"C","LANG":"C"}):
+                with contextlib.redirect_stdout(io.StringIO()) as capture:
+                    self.assertEqual(mts.main(["--list",*args]),0)
+                self.assertIn(expected,capture.getvalue())
     def test_color_override(self):
         with contextlib.redirect_stdout(io.StringIO()) as capture, patch.dict(os.environ,{"NO_COLOR":"1","TERM":"dumb"}):
             self.assertEqual(mts.main(["--list","--color","always"]),0)

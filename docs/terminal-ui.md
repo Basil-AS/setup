@@ -4,7 +4,7 @@ Both tools must remain **single-file / curl-pipe runnable**. They share these pr
 
 ## Defaults and interactivity
 
-- Detect the caller's locale from `LC_ALL`, `LC_MESSAGES`, or `LANG` *before* selecting a deterministic parsing locale. Select Russian when the locale begins `ru`, English otherwise; explicit `--lang=ru|en` wins.
+- Russian is the default even on C/en hosts. Explicit `--lang=en` selects English; `--lang=auto` uses the caller's original `LC_ALL`, `LC_MESSAGES`, or `LANG` before deterministic parsing overrides.
 - When a user runs a tool without arguments and a controlling terminal exists, provide a stepwise interactive wizard. For `curl | bash`, read answers from `/dev/tty`, never from the script's stdin.
 - In non-TTY / CI mode use safe defaults with no prompt, and provide `--non-interactive` for explicitly unattended runs.
 - Prompt errors should not alter firewall, routes, sysctls, running VPNs or the user's shell settings. Ctrl-C/q must restore the terminal.
@@ -21,10 +21,11 @@ Both tools must remain **single-file / curl-pipe runnable**. They share these pr
 | Supporting context | Dim gray | Give source or caveat once per table, not after every row |
 | Workload tiers | I–IV / four squares | Fullness and impact level, **not** a server quality score |
 
-Colors are enabled only for TTY unless explicitly overridden. `NO_COLOR` / `--no-color` suppress ANSI in all modes. JSON, CSV and redirected output must never contain terminal escape sequences.
+Colors are enabled only for TTY unless explicitly overridden with `--color=always`. `NO_COLOR` disables automatic colors; `--no-color` disables ANSI styling even with a forced color setting. JSON/CSV never contain terminal escape sequences.
 
 ## Layout
 
+- Use the MTS frame (┌─┬─┐, │, └─┴─┘), cyan headings, gray borders, one consistent section hierarchy and profiles I–IV in green/cyan/magenta/yellow. Compact VPS output groups inventory and service states; `--verbose` restores low-level fields.
 - Width-aware rows: compute display width based on Unicode characters, not byte counts. Apply ANSI color after padding. Wrap long values without truncating IPv6, URL, names, error messages or units.
 - Use 2–3 columns for concise repeated states, and a vertical fallback when the viewport is too narrow. Prefer one table for 20 regional services over 20 verbose status paragraphs.
 - Store full diagnostic causes and raw numeric measurements in JSON; terminal view should emphasize the country, state, performance and actionable warnings.
@@ -50,4 +51,4 @@ Both scripts must be exercised in GitHub Actions:
 
 ## Maintenance
 
-VPS Audit's Bash primitives are `headr`, `row`, `ui_module_grid`, `region_probe` and `rec`. MTS iPerf's Python primitives are `paint`, `Table`, `section`, `Menu`, `tr` and `Progress`. Keep their color semantics and report hierarchy aligned. Because both entrypoints must run independently through a single `curl`, reusable design behavior lives in this contract and regression fixtures; avoid a mandatory network-time dependency on a second UI script.
+VPS Audit's Bash primitives are `ui_heading`, `ui_start`, `ui_cells`, `ui_close`, `row`, `ui_progress`, `choose_tty`, `region_probe` and `rec`. MTS iPerf's Python primitives are `paint`, `Table`, `section`, `Menu`, `tr` and `Progress`. Keep their color semantics and report hierarchy aligned. Because both entrypoints must run independently through a single `curl`, reusable design behavior lives in this contract and regression fixtures; avoid a mandatory network-time dependency on a second UI script.

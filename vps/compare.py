@@ -7,6 +7,8 @@ import json
 import os
 import re
 import sys
+import shutil
+import unicodedata
 from pathlib import Path
 
 
@@ -60,18 +62,72 @@ def iops(results: dict, mode: str) -> float | None:
     return float(match.group(1)) if match else None
 
 
+def display_width(value: str) -> int:
+    return sum(0 if unicodedata.combining(c) else 2 if unicodedata.east_asian_width(c) in ("W", "F") else 1 for c in value)
+
+
+def wrap(value: str, width: int) -> list[str]:
+    parts = [""]
+    for c in value:
+        if display_width(parts[-1] + c) > width and parts[-1]:
+            parts.append(c)
+        else:
+            parts[-1] += c
+    return parts
+
+
+def print_table(headers, rows, width, paint):
+    """Same frame, palette and narrow-terminal fallback as MTS iPerf."""
+    n = len(headers)
+    minimum = [14] + [10] * (n - 1)
+    widths = [30] + [22] * (n - 1)
+    separators = 3 * (n - 1) + 4
+    if sum(minimum) + separators > width:
+        for cells in rows:
+            for header, (value, color) in zip(headers, cells):
+                for part in wrap(header + ": " + value, width):
+                    print(paint(part, color))
+            print(paint("─" * width, "90"))
+        return
+    while sum(widths) + separators > width:
+        i = max(range(n), key=lambda j: widths[j] - minimum[j])
+        widths[i] -= 1
+    widths[0] += width - sum(widths) - separators
+
+    def rule(left, center, right):
+        print(paint(left + center.join("─" * (w + 2) for w in widths) + right, "90"))
+
+    def render(cells):
+        chunks = [wrap(v, w) for (v, _), w in zip(cells, widths)]
+        for idx in range(max(map(len, chunks))):
+            fields = []
+            for i, (parts, (_, color), w) in enumerate(zip(chunks, cells, widths)):
+                value = parts[idx] if idx < len(parts) else ""
+                padding = " " * max(0, w - display_width(value))
+                fields.append(paint(padding + value if i else value + padding, color))
+            print(paint("│ ", "90") + paint(" │ ", "90").join(fields) + paint(" │", "90"))
+
+    rule("┌", "┬", "┐")
+    render([(h, "1;36") for h in headers])
+    rule("├", "┼", "┤")
+    for cells in rows:
+        render(cells)
+    rule("└", "┴", "┘")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("reports", nargs="+", type=Path, help="Local VPS Audit JSON reports")
     parser.add_argument("--json", action="store_true", help="Machine-readable comparison output")
-    parser.add_argument("--lang", choices=("ru", "en"), default="ru", help="Terminal language")
+    parser.add_argument("--lang", choices=("ru", "en", "auto"), default="ru", help="Язык / language")
     parser.add_argument("--no-color", action="store_true", help="Disable ANSI styling")
+    parser.add_argument("--color", choices=("auto", "always", "never"), default="auto")
     args = parser.parse_args()
     if len(args.reports) < 2:
         parser.error("at least two reports are required")
 
     try:
-        reports = [(re.sub(r"[\x00-\x1f\x7f]", "", path.stem)[:22], load(path)) for path in args.reports]
+        reports = [(re.sub(r"[\x00-\x1f\x7f]", "", path.stem), load(path)) for path in args.reports]
     except ValueError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
@@ -103,9 +159,14 @@ def main() -> int:
         }, indent=2))
         return 0
 
-    ru = args.lang == "ru"
-    colors = sys.stdout.isatty() and not args.no_color and "NO_COLOR" not in os.environ
-    cyan, green, reset = ("\x1b[1;36m", "\x1b[1;32m", "\x1b[0m") if colors else ("", "", "")
+    locale = (os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or "C").lower()
+    ru = args.lang == "ru" or (args.lang == "auto" and locale.startswith("ru"))
+    colors = not args.no_color and (args.color == "always" or (args.color == "auto" and sys.stdout.isatty() and "NO_COLOR" not in os.environ and os.environ.get("TERM") != "dumb"))
+    width = min(112, max(25, shutil.get_terminal_size((80, 24)).columns - 1))
+
+    def paint(value, color):
+        return f"\x1b[{color}m{value}\x1b[0m" if colors and color else value
+
     translated = {
         "CPU single": "CPU, одно ядро",
         "AES-128-GCM": "AES-128-GCM",
@@ -116,31 +177,32 @@ def main() -> int:
         "Disk 4K read": "Диск 4K, чтение",
         "Disk 4K write": "Диск 4K, запись",
     }
-    name_width = 26
-    col_width = 24
-    print(f"{cyan}━━ VPS AUDIT ━━ " + ("СРАВНЕНИЕ VPS" if ru else "VPS COMPARISON") + f"{reset}")
-    print("Сравниваем только измерения · нет данных ≠ ноль · общего балла нет." if ru
-          else "Only measured values are ranked. Missing != zero. No global rating.")
-    print("".ljust(name_width) + "".join(name[:col_width - 1].ljust(col_width) for name, _ in reports))
-    print("─" * (name_width + col_width * len(reports)))
+    for part in wrap("VPS  /  Audit  •  " + ("Сравнение" if ru else "Compare"), width - 2):
+        print("  " + paint(part, "1;36"))
+    print(paint("  " + "━" * min(60, width - 4), "36"))
+    print()
+    print(paint("  ━━  " + ("ИЗМЕРЕНИЯ" if ru else "MEASUREMENTS"), "1;36"))
+    print(paint("─" * width, "90"))
+    rows = []
+    units = {"events/s": "событ./с", "MB/s": "МБ/с", "Mbps": "Мбит/с"} if ru else {}
     for row in values:
-        parts = []
+        label = translated.get(row["metric"], row["metric"]) if ru else row["metric"]
+        cells = [(label, "")]
         for i, value in enumerate(row["values"]):
             if value is None:
-                cell = "нет данных" if ru else "n/a"
-                parts.append(cell[:col_width - 1].ljust(col_width))
+                cells.append(("—", "33"))
             else:
-                cell = f"{value:,.1f} {row['unit']}"
+                value_text = f"{value:,.1f} {units.get(row['unit'], row['unit'])}"
                 if i in row["best_indices"]:
-                    cell += " ★"
-                    cell = green + cell.ljust(col_width) + reset
+                    cells.append(("✓ " + value_text, "32"))
                 else:
-                    cell = cell[:col_width - 1].ljust(col_width)
-                parts.append(cell)
-        label = translated.get(row["metric"], row["metric"]) if ru else row["metric"]
-        print(label[:name_width - 1].ljust(name_width) + "".join(parts))
-    print("\n★ Лучший измеренный результат в строке, не общая оценка качества." if ru
-          else "\n★ Highest measured result in a row, not a quality verdict.")
+                    cells.append((value_text, ""))
+        rows.append(cells)
+    print_table(["Параметр" if ru else "Parameter"] + [name for name, _ in reports], rows, width, paint)
+    note = ("✓ Лучшее измеренное значение в строке. — Нет данных. Общего балла нет." if ru
+            else "✓ Best measured value in the row. — Missing data. No overall score.")
+    for part in wrap(note, width - 2):
+        print("  " + paint(part, "90"))
     return 0
 
 

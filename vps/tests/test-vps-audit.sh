@@ -19,11 +19,11 @@ STUB
 chmod +x "$tmp/curl" "$tmp/ping"
 PATH="$tmp:$PATH" bash vps/vps-audit.sh --quick --lang=en --json="$tmp/results.json" > "$tmp/output.txt"
 grep -q 'FINAL SUMMARY' "$tmp/output.txt"
-grep -Eq 'unavailable or probe failed|не определено|ошибка запроса' "$tmp/output.txt"
+grep -q 'unavailable or probe failed' "$tmp/output.txt"
 PATH="$tmp:$PATH" bash vps/vps-audit.sh --quick --ipv4 --lang=ru > "$tmp/russian.txt"
-grep -q 'Система, железо и виртуализация' "$tmp/russian.txt"
-grep -q 'Сводка и рекомендации' "$tmp/russian.txt"
-grep -q 'Расхождения, пропуски и браузер' "$tmp/russian.txt"
+grep -q 'СИСТЕМА, ЖЕЛЕЗО И ВИРТУАЛИЗАЦИЯ' "$tmp/russian.txt"
+grep -q 'СВОДКА И РЕКОМЕНДАЦИИ' "$tmp/russian.txt"
+grep -q 'РАСХОЖДЕНИЯ, ПРОПУСКИ И БРАУЗЕР' "$tmp/russian.txt"
 grep -q 'ChatGPT' "$tmp/russian.txt"
 TRACE_PING="$tmp/ping-calls" PATH="$tmp:$PATH" bash vps/vps-audit.sh --quick --ipv4 --lang=en > /dev/null
 grep -q -- '-4 ' "$tmp/ping-calls"
@@ -140,7 +140,7 @@ case "$*" in
 esac
 STUB
 chmod +x "$tmp/curl"
-PATH="$tmp:$PATH" LANG=ru_RU.UTF-8 bash vps/vps-audit.sh --quick --ipv4 --services=popular --json > "$tmp/service-countries.json" 2> "$tmp/service-output.txt"
+PATH="$tmp:$PATH" LC_ALL=C LANG=C bash vps/vps-audit.sh --quick --ipv4 --services=popular --json > "$tmp/service-countries.json" 2> "$tmp/service-output.txt"
 python3 - "$tmp/service-countries.json" <<'PY'
 import json,sys
 report=json.load(open(sys.argv[1]))
@@ -154,9 +154,79 @@ assert found['spotify']['status']=='unknown'
 assert found['apple']['source'].startswith('https://gspe1-ssl.ls.apple.com/')
 assert report['summary']['service_regions_identified']>=4
 PY
-grep -q 'Система, железо и виртуализация' "$tmp/service-output.txt"
+grep -q 'СИСТЕМА, ЖЕЛЕЗО И ВИРТУАЛИЗАЦИЯ' "$tmp/service-output.txt"
 grep -q 'Netflix' "$tmp/service-output.txt"
 grep -q 'Disney+' "$tmp/service-output.txt"
 grep -q 'Spotify' "$tmp/service-output.txt"
 echo 'PASS: locale, UI, JSON, family filters, own-service country markers and unknowns'
 
+# Verify terminal widths against real Unicode cell widths and stable frame alignment.
+PATH="$tmp:$PATH" LC_ALL=C COLUMNS=47 bash vps/vps-audit.sh --quick --ipv4 --services=basic --lang=auto > "$tmp/narrow.txt"
+PATH="$tmp:$PATH" LC_ALL=C COLUMNS=88 bash vps/vps-audit.sh --quick --ipv4 --services=basic --color=always > "$tmp/wide.txt"
+PATH="$tmp:$PATH" LC_ALL=C COLUMNS=80 bash vps/vps-audit.sh --quick --ipv4 --services=none --verbose --no-color > "$tmp/verbose.txt"
+python3 - "$tmp" <<'PYTEST'
+import pathlib, re, sys, unicodedata
+folder=pathlib.Path(sys.argv[1])
+ansi=re.compile(r'\x1b\[[0-9;]*m')
+def width(s):
+    return sum(0 if unicodedata.combining(c) else 2 if unicodedata.east_asian_width(c) in ('W','F') else 1 for c in s)
+for filename,limit in [('narrow.txt',46),('wide.txt',87),('verbose.txt',79)]:
+    raw=(folder/filename).read_text()
+    clean=ansi.sub('',raw)
+    assert all(width(line)<=limit for line in clean.splitlines()), [(width(x),x) for x in clean.splitlines() if width(x)>limit]
+    assert all(width(line)==limit for line in clean.splitlines() if line.startswith(('┌','├','└','│'))), filename
+    assert ('\x1b[' in raw) == (filename=='wide.txt'), filename
+    assert ('FINAL SUMMARY' in clean) == (filename=='narrow.txt'), filename
+    assert ('СВОДКА И РЕКОМЕНДАЦИИ' in clean) == (filename!='narrow.txt'), filename
+    if filename=='wide.txt':
+        assert 'Векторные инструкции CPU' not in clean
+        assert 'IPv6' not in next(line for line in clean.splitlines() if line.startswith('│') and 'Сервис ' in line and 'IPv4' in line)
+    if filename=='verbose.txt':
+        assert 'Векторные' in clean
+PYTEST
+echo 'PASS: default Russian, explicit locale, compact/verbose report, frames and terminal widths'
+COLUMNS=36 python3 vps/compare.py --lang=ru --no-color "$tmp/server-a.json" "$tmp/server-b.json" > "$tmp/compare-narrow.txt"
+COLUMNS=92 python3 vps/compare.py --lang=ru --color=always "$tmp/server-a.json" "$tmp/server-b.json" > "$tmp/compare-wide.txt"
+python3 - "$tmp" <<'PYTEST'
+import pathlib, re, sys, unicodedata
+folder=pathlib.Path(sys.argv[1])
+for filename,limit in [('compare-narrow.txt',35),('compare-wide.txt',91)]:
+    raw=(folder/filename).read_text()
+    clean=re.sub(r'\x1b\[[0-9;]*m','',raw)
+    assert 'server-a' in clean and 'server-b' in clean
+    assert '✓' in clean
+    assert ('\x1b[' in raw) == (filename=='compare-wide.txt')
+    for line in clean.splitlines():
+        w=sum(0 if unicodedata.combining(c) else 2 if unicodedata.east_asian_width(c) in ('W','F') else 1 for c in line)
+        assert w<=limit,(filename,w,line)
+PYTEST
+# A mocked full/max HTTP test verifies both the actual query and displayed limits.
+cat > "$tmp/curl" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+ *'https://speed.cloudflare.com/__down?bytes='*) printf '%s\n' "$*" >> "$TRACE_HTTP"; printf '200 12500000';;
+ *'https://speed.cloudflare.com/__up'*) printf '200 6250000 10485760';;
+ *) exit 7;;
+esac
+STUB
+cat > "$tmp/dd" <<'STUB'
+#!/usr/bin/env bash
+# No real upload data is needed for an offline formatter test.
+exit 0
+STUB
+chmod +x "$tmp/curl" "$tmp/dd"
+for profile in full max; do
+  TRACE_HTTP="$tmp/http-$profile" TRACE_PING="$tmp/ping-$profile" PATH="$tmp:$PATH" bash vps/vps-audit.sh "--$profile" --ipv4 --services=none --json="$tmp/$profile.json" > "$tmp/$profile.log"
+done
+grep -q 'bytes=25000000' "$tmp/http-full"
+grep -q 'bytes=100000000' "$tmp/http-max"
+grep -q '10 MiB / 25 MB' "$tmp/full.log"
+grep -q '20 MiB / 100 MB' "$tmp/max.log"
+python3 - "$tmp" <<'PYTEST'
+import json,pathlib,sys
+for mode in ('full','max'):
+    data=json.loads((pathlib.Path(sys.argv[1])/(mode+'.json')).read_text())
+    assert data['results']['download_4']=='100.0'
+    assert data['results']['upload_4']=='50.0'
+PYTEST
+echo 'PASS: comparison layout and actual full/max HTTP limits'
