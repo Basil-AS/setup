@@ -25,7 +25,7 @@ Colors are enabled only for TTY unless explicitly overridden with `--color=alway
 
 ## Layout
 
-- Use the common default result frame (┌─┬─┐, │, └─┴─┘), cyan headings, gray borders, one consistent section hierarchy and profiles I–IV in green/cyan/magenta/yellow. Compact VPS output groups inventory and service states; `--verbose` restores low-level fields.
+- Use borderless compact tables and key/value records by default, with a single cyan section heading. Keep addresses outside the MTS measurement grid; use a full-width record if any token cannot fit its column. Detailed `--verbose` retains framed tables and low-level fields. A fully unresponsive service family is collapsed only in the compact view with an explicit notice.
 - Width-aware rows: compute display width based on Unicode characters, not byte counts. Apply ANSI color after padding. Wrap long values without truncating IPv6, URL, names, error messages or units.
 - Use 2–3 columns for concise repeated states, and a vertical fallback when the viewport is too narrow. Prefer one table for 20 regional services over 20 verbose status paragraphs.
 - Store full diagnostic causes and raw numeric measurements in JSON; terminal view should emphasize the country, state, performance and actionable warnings.
@@ -35,7 +35,7 @@ Colors are enabled only for TTY unless explicitly overridden with `--color=alway
 
 A service country must originate from that platform's own response and be parsed by a service-specific adapter, as opposed to GeoIP, an ASN owner country or the location of a Cloudflare/anycast edge.
 
-A parser must record `source URL`, `country/null`, `family`, `reason`, `checked_at_utc` and `parser_version`. Absent country markers, HTTP 403, CAPTCHA and authentication challenges are **not country codes**. Display `—` and place the cause in the JSON record. Do not claim that a country marker proves that an account, AI model or video subscription works.
+Service-host edge trace and known storefront redirects are separate, explicitly labeled regional signals. They never substitute for the product country or model access. A parser must record `source URL`, `country/null`, `family`, `reason`, `checked_at_utc` and `parser_version`. Absent country markers, HTTP 403, CAPTCHA and authentication challenges are **not country codes**. Display `—` and place the cause in the JSON record. Do not claim that a country marker proves that an account, AI model or video subscription works.
 
 ## Regression requirements
 

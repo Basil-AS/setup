@@ -26,19 +26,42 @@ def compact_city(name, width):
     return compact
 
 def wrap_cell(value, width):
-    """Wrap without dropping long addresses or status text."""
-    parts, part = [], ""
-    for c in clean_cell(value):
-        if c == "\n":
-            parts.append(part)
-            part = ""
-        elif visible_width(part+c) > width and part:
-            parts.append(part)
-            part = c
-        else:
-            part += c
-    parts.append(part)
-    return parts
+    """Prefer whitespace boundaries, breaking tokens only when they cannot fit."""
+    width=max(1,width)
+    result=[]
+    for paragraph in clean_cell(value).split("\n"):
+        line=""
+        for token in re.findall(r"\S+| +",paragraph):
+            if token.isspace():
+                if line: line+=token
+                continue
+            if line and visible_width(line+token)>width:
+                result.append(line.rstrip())
+                line=""
+            while visible_width(token)>width:
+                part=""
+                for c in token:
+                    if part and visible_width(part+c)>width: break
+                    part+=c
+                if line: result.append(line.rstrip());line=""
+                result.append(part)
+                token=token[len(part):]
+            line+=token
+        if line or not paragraph: result.append(line.rstrip())
+    return result or [""]
+
+def record_field(label,value,width=None,color=""):
+    """Keep long identifiers/addresses on the next full-width line when needed."""
+    width=WIDTH if width is None else width
+    label=clean_cell(tr(label)); value=clean_cell(tr(value))
+    prefix=label+": " if label else ""
+    if visible_width(prefix+value)<=width and "\n" not in value:
+        return [paint(prefix,"90")+(paint(value,color) if color else value)]
+    result=[paint(x,"90") for x in wrap_cell(label,width)] if label else []
+    indent="" if any(visible_width(token)>width-2 for token in value.split()) else "  "
+    for part in wrap_cell(value,max(1,width-len(indent))):
+        result.append(indent+(paint(part,color) if color else part))
+    return result
 
 def line(width=None):
     print(paint("─" * (width or WIDTH), "90"), flush=True)
@@ -60,13 +83,14 @@ class Table:
         self.right = set(right)
         self.limit = WIDTH if width is None else width
         self.compact=compact
+        self.key_value=compact and len(headers)==2 and headers[0] in ("Параметр","Parameter")
         self.separator = "  " if compact else " │ "
         sep_width = visible_width(self.separator)*(len(headers)-1)+(0 if compact else 4)
         self.vertical = sum(minimum)+sep_width > self.limit
         while not self.vertical and sum(self.widths)+sep_width > self.limit:
             pos = max(range(len(headers)), key=lambda i:self.widths[i]-minimum[i])
             self.widths[pos] -= 1
-        if not self.vertical and not compact:
+        if not self.vertical:
             extra = self.limit - sum(self.widths)-sep_width
             flexible = max(range(len(headers)),key=lambda i:ideal[i])
             self.widths[flexible] += extra
@@ -81,7 +105,7 @@ class Table:
                 print(paint(left+middle.join("─"*(w+2) for w in self.widths)+right, "90"), flush=True)
 
     def start(self):
-        if not self.vertical:
+        if not self.vertical and not self.key_value:
             self.rule("┌","┬","┐")
             self.row([(h,"1;36") for h in self.headers])
             self.rule()
@@ -90,6 +114,17 @@ class Table:
         values = [(clean_cell(tr(c[0])),c[1]) if isinstance(c,tuple) else (clean_cell(tr(c)),"") for c in cells]
         if len(values) != len(self.headers):
             raise ValueError("Неверное количество столбцов")
+        if self.compact and self.key_value:
+            label, value=values[0][0], values[1][0]
+            color=values[1][1]
+            if (self.vertical or visible_width(label)>self.widths[0]
+                    or any(visible_width(token)>self.widths[1] for token in value.split())):
+                return record_field(label,value,self.limit,color)
+        if self.compact and (self.vertical or any(
+                any(visible_width(token)>w for token in value.split())
+                for (value,_),w in zip(values,self.widths))):
+            return [chunk for header,(value,color) in zip(self.headers,values)
+                    if value for chunk in record_field(header,value,self.limit,color)]
         if self.vertical:
             return [paint(chunk,color) if color else chunk
                     for header,(value,color) in zip(self.headers,values)
@@ -112,13 +147,13 @@ class Table:
                 value = pad(parts[idx] if idx<len(parts) else "", w, "right" if j in self.right else "left")
                 fields.append(paint(value,color) if color else value)
             joined=paint(self.separator,"90").join(fields)
-            result.append(joined if self.compact else paint("│ ","90")+joined+paint(" │","90"))
+            result.append(joined.rstrip() if self.compact else paint("│ ","90")+joined+paint(" │","90"))
         return result
 
     def row(self, cells):
         for row in self.render(cells):
             print(row, flush=True)
-        if self.vertical:
+        if self.vertical and not self.compact:
             line(self.limit)
 
     def finish(self):

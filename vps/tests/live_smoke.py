@@ -12,9 +12,12 @@ for f in (4,6):
     found={r['service'] for r in regions if r['country']}
     expected={r['service'] for r in regions}
     print(f'IPv{f}: {len(selected)} observations; {sum(bool(r["http_status"]) for r in selected)} with HTTP responses; {len(found)}/{len(expected)} service region signals')
-    for service in ('google','youtube','gemini','chatgpt','claude','netflix','spotify','twitch','reddit','disney'):
-        methods=[r for r in regions if r['service']==service]
-        print('  '+service+': '+', '.join(r['method']+'='+('country marker' if r['country'] else (r['error'] or r['status'])) for r in methods))
+    edge={r['service'] for r in selected if r['kind']=='service_edge_geo' and r['country']}-found
+    market={r['service'] for r in selected if r['kind']=='storefront_region' and r['country']}-found
+    print(f'  Additional signals: {len(edge)} edge-only, {len(market)} storefront without own region')
+    for service in ('google','google_search','youtube','youtube_premium','youtube_music','gemini','chatgpt','claude','netflix','spotify','spotify_signup','twitch','reddit','disney','ookla','grok','grok_api','openai_api','anthropic_api','aistudio','notebooklm'):
+        methods=[r for r in selected if r['service']==service and r['kind'] in ('service_region','service_edge_geo','storefront_region')]
+        print('  '+service+': '+', '.join(r['method']+'='+(r['kind']+' marker' if r['country'] else (r['error'] or r['status'])) for r in methods))
     print('  states:', ', '.join(f'{k}={v}' for k,v in sorted(Counter(r['status'] for r in selected).items())))
 assert any(r['http_status'] for r in rows),'No public HTTP endpoints responded; inspect CI networking'
 assert not any(r['error']=='probe_internal_error' for r in rows),'Unexpected backend exception'
