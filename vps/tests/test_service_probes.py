@@ -85,6 +85,36 @@ class TestProbes(unittest.TestCase):
             self.assertEqual(self.result(service,method,body)['country'],expected)
         self.assertEqual(p.classify(probe('iqiyi','client_header'),4,200,'','x-custom-client-ip: 192.0.2.1:SG\r\n')['country'],'SG')
         self.assertEqual(p.classify(probe('hotstar','geo_cookie'),4,200,'','set-cookie: geo=IN; Secure\r\n')['country'],'IN')
+    def test_reference_requests(self):
+        for service,method,header,path,body in (
+            ('claude','bootstrap','User-Agent: Claude','statsig.user.country','{"statsig":{"user":{"country":"DE"}}}'),
+            ('chatgpt','bootstrap_region','Statsig-Api-Key: client-','derived_fields.country','{"derived_fields":{"country":"DE"}}'),
+            ('twitch','graphql_region','Client-Id: ','0.data.requestInfo.countryCode','[{"data":{"requestInfo":{"countryCode":"DE"}}}]'),
+        ):
+            q=probe(service,method)
+            self.assertTrue(any(x.startswith(header) for x in q.headers))
+            self.assertEqual(q.path,path)
+            self.assertEqual(self.result(service,method,body)['country'],'DE')
+        self.assertIn('token=',probe('netflix','client_location').url)
+        self.assertEqual(probe('gemini','rpc_location').data,
+            r'f.req=[[["K4WWud","[[0],[\"en-US\"]]",null,"generic"]]]')
+        r=self.result('gemini','html_alpha3',',2,1,200,"DEU" <script src="g-recaptcha.js"></script>')
+        self.assertEqual(r['country'],'DE')
+    def test_ipv6_source_binding(self):
+        class FakeHTTP:
+            def request(self,q,family,bind,proxy,timeout):
+                if q.service=='google':
+                    return 200,'<input name="region" value="DE">','','',1,q.url
+                return None,'','','network_error',1,q.url
+        with patch.object(p,'NativeHTTP',return_value=FakeHTTP()):
+            out=[]
+            p.run(1,[4,6],'','',3,{},out.append,bind6='2001:db8::2')
+        self.assertTrue(all(r['source_bind']=='2001:db8::2' for r in out if r['ip_version']==6))
+        self.assertTrue(all(r['source_bind'] is None for r in out if r['ip_version']==4))
+        with patch.object(p,'NativeHTTP',return_value=FakeHTTP()):
+            out=[]
+            p.run(1,[6],'eth-test','',3,{},out.append,bind6='2001:db8::2')
+        self.assertTrue(all(r['source_bind']=='eth-test' for r in out))
     def test_native_error(self):
         # No external traffic: the reserved local port is deliberately not in use.
         try: http=p.NativeHTTP()

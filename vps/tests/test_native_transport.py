@@ -21,7 +21,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if self.path=='/redirect':
             self.send_response(302);self.send_header('Location','/region');self.end_headers();return
         body=gzip.compress(b'{"requestCountry":"DE"}')
-        if self.path=='/large':body=gzip.compress(b'x'*3_100_000)
+        if self.path=='/large':body=gzip.compress(b'x'*12_100_000)
         self.send_response(200);self.send_header('Content-Encoding','gzip')
         self.send_header('Content-Length',str(len(body)));self.send_header('X-Client-Country','DE')
         self.end_headers();self.wfile.write(body)

@@ -54,7 +54,7 @@ assert 'ipv6' in report['results']
 assert 'ipv4' not in report['results']
 PY
 if LC_ALL=C grep -Pq '\x1b' "$tmp/stdout.json"; then echo 'FAIL: ANSI in JSON'; exit 1; fi
-if bash vps/vps-audit.sh --quick --proxy='socks5h://user:password@localhost:1080' >/dev/null 2>&1; then
+if bash vps/vps-audit.sh --quick --proxy='socks5h://invalid-userinfo@localhost:1080' >/dev/null 2>&1; then
  echo 'FAIL: credential URL accepted'; exit 1
 fi
 cat > "$tmp/ip" <<'STUB'
@@ -82,6 +82,31 @@ assert len(v)==2
 assert v[0]=='2001:db8::1:reachable'
 assert v[1]=='2001:db8::2:failed_or_unknown'
 PY
+# Default IPv6 source fails, alternate on the same interface works.
+cat > "$tmp/ip" <<'STUB'
+#!/usr/bin/env bash
+case "$*" in
+ "-6 route get 2606:4700:4700::1111") echo '2606:4700:4700::1111 dev eth0 src 2001:db8::1';;
+ "-6 -o addr show dev eth0 scope global"|"-6 -o addr show scope global")
+ printf '2: eth0 inet6 2001:db8::1/64 scope global\n2: eth0 inet6 2001:db8::2/64 scope global\n';;
+esac
+STUB
+cat > "$tmp/curl" <<'STUB'
+#!/usr/bin/env bash
+if [[ " $* " == *" --interface 2001:db8::2 "* && " $* " == *"https://api6.ipify.org"* ]]; then
+ echo 2001:db8::2; exit 0
+fi
+exit 7
+STUB
+PATH="$tmp:$PATH" bash vps/vps-audit.sh --ipv6 --quick --json > "$tmp/fallback6.json" 2> "$tmp/fallback6.log"
+python3 - "$tmp/fallback6.json" <<'PYTEST'
+import json,sys
+report=json.load(open(sys.argv[1]))
+assert report['results']['ipv6']=='2001:db8::2'
+assert report['results']['ipv6_source_fallback']=='2001:db8::2'
+assert any('ip_version' in r for r in report['checks'])
+assert all(r.get('source_bind')=='2001:db8::2' for r in [r for r in report['checks'] if 'ip_version' in r])
+PYTEST
 python3 - "$tmp" <<'PY'
 import json,sys
 from pathlib import Path

@@ -36,6 +36,22 @@ class TestMTS(unittest.TestCase):
         mts.COLOR=False
         mts.WIDTH=79
         mts.LIVE=False
+    def test_source_binding(self):
+        a=mts.parse_args(["-6","--quick","--source-ipv6","2001:db8::2"])
+        task={**row(),"ip_family":6,"address":"2001:db8::1"}
+        response=types.SimpleNamespace(stdout=data({"sum_sent":summary(100e6),"sum_received":summary(90e6)}),stderr="",returncode=0)
+        with patch.object(mts,"output_of",return_value=response) as proc:
+            result=mts.test_task(task,a,1,None)
+        command=proc.call_args.args[0]
+        self.assertEqual(command[command.index("-B")+1],"2001:db8::2")
+        self.assertEqual(result["source_bind"],"2001:db8::2")
+        with patch.object(mts,"probe",return_value=("OK",1,"")) as probe:
+            mts.test_task({**task,"mode":"check"},a,1,None)
+        probe.assert_called_once_with("2001:db8::1",a.port,6,"2001:db8::2")
+        with patch.object(mts.shutil,"which",return_value="/mock/ping"),patch.object(mts,"output_of",return_value=types.SimpleNamespace(stdout="")) as proc:
+            mts.ping("2001:db8::1",6,"2001:db8::2")
+        self.assertIn("-I",proc.call_args.args[0])
+        self.assertIn("2001:db8::2",proc.call_args.args[0])
     def test_shell_syntax(self):
         subprocess.run(["bash","-n",str(SCRIPT)],check=True)
     def test_pipe(self):

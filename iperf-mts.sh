@@ -30,7 +30,7 @@ import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 
-VERSION = "2.4.0"
+VERSION = "2.4.1"
 LANGUAGE = "ru"
 PROFILES = {"quick":"Быстрый", "standard":"Обычный", "full":"Полный", "max":"Максимальный"}
 PROFILE_COLORS = {"quick":"32","standard":"36","full":"35","max":"33"}
@@ -379,6 +379,8 @@ def parse_args(argv):
     p.add_argument("--port", type=bounded(1, 65535), default=3333, metavar="ПОРТ", help="порт iPerf3, по умолчанию 3333")
     p.add_argument("--retries", type=bounded(0, 20), default=5, metavar="N", help="число повторов при занятости, по умолчанию 5")
     p.add_argument("--retry-delay", type=bounded(1, 300), default=15, metavar="СЕК", help="начальное ожидание BUSY, по умолчанию 15 с")
+    p.add_argument("--source-ipv4", metavar="IP", help="явный локальный исходный IPv4 для TCP/UDP/ICMP")
+    p.add_argument("--source-ipv6", metavar="IP", help="явный локальный исходный IPv6 для TCP/UDP/ICMP")
     p.add_argument("--precheck", action="store_true", help="только DNS, ICMP и TCP-порт, без нагрузки")
     p.add_argument("--no-ping", action="store_true", help="не измерять ICMP RTT")
     zero = p.add_mutually_exclusive_group()
@@ -396,6 +398,15 @@ def parse_args(argv):
     color_flags.add_argument("--no-color", action="store_true", help="без ANSI-цветов")
     color_flags.add_argument("--color", choices=("auto","always","never"), default="auto", help="цвета: автоматически / всегда / никогда")
     a = p.parse_args(argv)
+    for family in (4,6):
+        name=f"source_ipv{family}"
+        value=getattr(a,name)
+        if value:
+            try: addr=ipaddress.ip_address(value)
+            except ValueError: p.error(f"--source-ipv{family}: invalid IP")
+            if addr.version!=family or addr.is_unspecified or addr.is_multicast:
+                p.error(f"--source-ipv{family}: invalid source address")
+            setattr(a,name,str(addr))
     if a.profile in ("full","max") and a.mode:
         p.error("--full/--max нельзя сочетать с выбором направления")
     if a.interactive and a.non_interactive:
@@ -877,10 +888,11 @@ def resolve(host, family):
     except (OSError, ValueError, TypeError):
         return "NO_DNS", []
 
-def probe(addr, port, family):
+def probe(addr, port, family, source=None):
     try:
         with socket.socket(socket.AF_INET if family == 4 else socket.AF_INET6, socket.SOCK_STREAM) as s:
             s.settimeout(3)
+            if source: s.bind((source,0))
             start = time.monotonic()
             s.connect((addr, port))
             return "OK", (time.monotonic()-start)*1000, ""
@@ -890,12 +902,13 @@ def probe(addr, port, family):
         status = "REFUSED" if e.errno == errno.ECONNREFUSED else "NO_ROUTE" if e.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH) else "FAIL"
         return status, None, str(e)
 
-def ping(addr, family):
+def ping(addr, family, source=None):
     if not shutil.which("ping"):
         return None, None
     cmd = ["ping", f"-{family}", "-n", "-c", "3"]
     if platform.system() == "Linux":
         cmd += ["-W", "1", "-w", "4"]
+    if source: cmd.extend(["-I",source])
     cmd.append(addr)
     try:
         p = output_of(cmd, 6)
@@ -1087,11 +1100,14 @@ def stream_run(cmd, timeout, on_interval):
     return json.dumps(obj), b"".join(errors).decode("utf-8","replace"), rc, "\n".join(raw)
 
 def test_task(task, a, attempt, out, on_interval=None):
+    source=getattr(a,f"source_ipv{task['ip_family']}",None)
+    if source: task["source_bind"]=source
     if task["mode"] == "check":
-        status, rtt, error = probe(task["address"], a.port, task["ip_family"])
+        status, rtt, error = probe(task["address"], a.port, task["ip_family"], source) if source else probe(task["address"], a.port, task["ip_family"])
         return {**task, "status": status, "rtt_ms": rtt, "error": error}
     cmd = ["iperf3", "-c", task["address"], "-p", str(a.port), f"-{task['ip_family']}",
            "-t", str(a.time), "--connect-timeout", "3000"]
+    if source: cmd += ["-B",source]
     if task["protocol"] == "TCP":
         cmd += ["-P", str(task["streams"])]
         if a.zero_copy:
@@ -1751,7 +1767,7 @@ def main(argv):
                             selected.no_color = a.no_color
                             selected.color = a.color
                             selected.no_live = a.no_live
-                            for name in ("lang","verbose","geo_online","geo_city_db","geo_asn_db"):
+                            for name in ("lang","verbose","geo_online","geo_city_db","geo_asn_db","source_ipv4","source_ipv6"):
                                 setattr(selected,name,getattr(a,name))
                             a = selected
                             break
@@ -1800,6 +1816,9 @@ def main(argv):
         settings_table(a,servers,len(planned))
     else:
         compact_settings(a,servers,planned)
+    for family in (4,6):
+        source=getattr(a,f"source_ipv{family}",None)
+        if source: short_note(localize("Исходный адрес","Source address")+f" IPv{family}: "+source,"36")
     if net is not None and a.verbose:
         short_note("Выбранные семейства: "+family_label(a.family)+" · по локальной маршрутизации (или вручную).","36")
     streaming = False
@@ -1851,7 +1870,9 @@ def main(argv):
             family = endpoint["ip_family"]
             if not a.verbose:
                 progress.draw(localize("Диагностика IP","IP diagnostics")+f" {i}/{len(endpoints)} · "+tr(endpoint["city"])+f" IPv{family}")
-            rtt,loss = ping(addr,family) if addr and not a.no_ping else (None,None)
+            source=getattr(a,f"source_ipv{family}",None)
+            if source: endpoint["source_bind"]=source
+            rtt,loss = (ping(addr,family,source) if source else ping(addr,family)) if addr and not a.no_ping else (None,None)
             endpoint.update(icmp_rtt_ms=rtt,icmp_loss_percent=loss)
             endpoint.update(geo.get(addr))
             if a.verbose:

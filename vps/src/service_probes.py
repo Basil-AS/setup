@@ -11,7 +11,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, replace
 from html.parser import HTMLParser
-from urllib.parse import urlencode, urlsplit, urlunsplit
+from urllib.parse import urlsplit, urlunsplit
 
 # Generated ISO 3166-1 pairs and English names, not a GeoIP database.
 ISO_DATA = [('AW', 'ABW', 'Aruba'), ('AF', 'AFG', 'Afghanistan', 'Islamic Republic of Afghanistan'), ('AO', 'AGO', 'Angola', 'Republic of Angola'), ('AI', 'AIA', 'Anguilla'), ('AX', 'ALA', 'Åland Islands'), ('AL', 'ALB', 'Albania', 'Republic of Albania'), ('AD', 'AND', 'Andorra', 'Principality of Andorra'), ('AE', 'ARE', 'United Arab Emirates'), ('AR', 'ARG', 'Argentina', 'Argentine Republic'), ('AM', 'ARM', 'Armenia', 'Republic of Armenia'), ('AS', 'ASM', 'American Samoa'), ('AQ', 'ATA', 'Antarctica'), ('TF', 'ATF', 'French Southern Territories'), ('AG', 'ATG', 'Antigua and Barbuda'), ('AU', 'AUS', 'Australia'), ('AT', 'AUT', 'Austria', 'Republic of Austria'), ('AZ', 'AZE', 'Azerbaijan', 'Republic of Azerbaijan'), ('BI', 'BDI', 'Burundi', 'Republic of Burundi'), ('BE', 'BEL', 'Belgium', 'Kingdom of Belgium'), ('BJ', 'BEN', 'Benin', 'Republic of Benin'), ('BQ', 'BES', 'Bonaire, Sint Eustatius and Saba'), ('BF', 'BFA', 'Burkina Faso'), ('BD', 'BGD', 'Bangladesh', "People's Republic of Bangladesh"), ('BG', 'BGR', 'Bulgaria', 'Republic of Bulgaria'), ('BH', 'BHR', 'Bahrain', 'Kingdom of Bahrain'), ('BS', 'BHS', 'Bahamas', 'Commonwealth of the Bahamas'), ('BA', 'BIH', 'Bosnia and Herzegovina', 'Republic of Bosnia and Herzegovina'), ('BL', 'BLM', 'Saint Barthélemy'), ('BY', 'BLR', 'Belarus', 'Republic of Belarus'), ('BZ', 'BLZ', 'Belize'), ('BM', 'BMU', 'Bermuda'), ('BO', 'BOL', 'Bolivia, Plurinational State of', 'Bolivia', 'Plurinational State of Bolivia'), ('BR', 'BRA', 'Brazil', 'Federative Republic of Brazil'), ('BB', 'BRB', 'Barbados'), ('BN', 'BRN', 'Brunei Darussalam'), ('BT', 'BTN', 'Bhutan', 'Kingdom of Bhutan'), ('BV', 'BVT', 'Bouvet Island'), ('BW', 'BWA', 'Botswana', 'Republic of Botswana'), ('CF', 'CAF', 'Central African Republic'), ('CA', 'CAN', 'Canada'), ('CC', 'CCK', 'Cocos (Keeling) Islands'), ('CH', 'CHE', 'Switzerland', 'Swiss Confederation'), ('CL', 'CHL', 'Chile', 'Republic of Chile'), ('CN', 'CHN', 'China', "People's Republic of China"), ('CI', 'CIV', "Côte d'Ivoire", "Republic of Côte d'Ivoire"), ('CM', 'CMR', 'Cameroon', 'Republic of Cameroon'), ('CD', 'COD', 'Congo, The Democratic Republic of the'), ('CG', 'COG', 'Congo', 'Republic of the Congo'), ('CK', 'COK', 'Cook Islands'), ('CO', 'COL', 'Colombia', 'Republic of Colombia'), ('KM', 'COM', 'Comoros', 'Union of the Comoros'), ('CV', 'CPV', 'Cabo Verde', 'Republic of Cabo Verde'), ('CR', 'CRI', 'Costa Rica', 'Republic of Costa Rica'), ('CU', 'CUB', 'Cuba', 'Republic of Cuba'), ('CW', 'CUW', 'Curaçao'), ('CX', 'CXR', 'Christmas Island'), ('KY', 'CYM', 'Cayman Islands'), ('CY', 'CYP', 'Cyprus', 'Republic of Cyprus'), ('CZ', 'CZE', 'Czechia', 'Czech Republic'), ('DE', 'DEU', 'Germany', 'Federal Republic of Germany'), ('DJ', 'DJI', 'Djibouti', 'Republic of Djibouti'), ('DM', 'DMA', 'Dominica', 'Commonwealth of Dominica'), ('DK', 'DNK', 'Denmark', 'Kingdom of Denmark'), ('DO', 'DOM', 'Dominican Republic'), ('DZ', 'DZA', 'Algeria', "People's Democratic Republic of Algeria"), ('EC', 'ECU', 'Ecuador', 'Republic of Ecuador'), ('EG', 'EGY', 'Egypt', 'Arab Republic of Egypt'), ('ER', 'ERI', 'Eritrea', 'the State of Eritrea'), ('EH', 'ESH', 'Western Sahara'), ('ES', 'ESP', 'Spain', 'Kingdom of Spain'), ('EE', 'EST', 'Estonia', 'Republic of Estonia'), ('ET', 'ETH', 'Ethiopia', 'Federal Democratic Republic of Ethiopia'), ('FI', 'FIN', 'Finland', 'Republic of Finland'), ('FJ', 'FJI', 'Fiji', 'Republic of Fiji'), ('FK', 'FLK', 'Falkland Islands (Malvinas)'), ('FR', 'FRA', 'France', 'French Republic'), ('FO', 'FRO', 'Faroe Islands'), ('FM', 'FSM', 'Micronesia, Federated States of', 'Federated States of Micronesia'), ('GA', 'GAB', 'Gabon', 'Gabonese Republic'), ('GB', 'GBR', 'United Kingdom', 'United Kingdom of Great Britain and Northern Ireland'), ('GE', 'GEO', 'Georgia'), ('GG', 'GGY', 'Guernsey'), ('GH', 'GHA', 'Ghana', 'Republic of Ghana'), ('GI', 'GIB', 'Gibraltar'), ('GN', 'GIN', 'Guinea', 'Republic of Guinea'), ('GP', 'GLP', 'Guadeloupe'), ('GM', 'GMB', 'Gambia', 'Republic of the Gambia'), ('GW', 'GNB', 'Guinea-Bissau', 'Republic of Guinea-Bissau'), ('GQ', 'GNQ', 'Equatorial Guinea', 'Republic of Equatorial Guinea'), ('GR', 'GRC', 'Greece', 'Hellenic Republic'), ('GD', 'GRD', 'Grenada'), ('GL', 'GRL', 'Greenland'), ('GT', 'GTM', 'Guatemala', 'Republic of Guatemala'), ('GF', 'GUF', 'French Guiana'), ('GU', 'GUM', 'Guam'), ('GY', 'GUY', 'Guyana', 'Republic of Guyana'), ('HK', 'HKG', 'Hong Kong', 'Hong Kong Special Administrative Region of China'), ('HM', 'HMD', 'Heard Island and McDonald Islands'), ('HN', 'HND', 'Honduras', 'Republic of Honduras'), ('HR', 'HRV', 'Croatia', 'Republic of Croatia'), ('HT', 'HTI', 'Haiti', 'Republic of Haiti'), ('HU', 'HUN', 'Hungary'), ('ID', 'IDN', 'Indonesia', 'Republic of Indonesia'), ('IM', 'IMN', 'Isle of Man'), ('IN', 'IND', 'India', 'Republic of India'), ('IO', 'IOT', 'British Indian Ocean Territory'), ('IE', 'IRL', 'Ireland'), ('IR', 'IRN', 'Iran, Islamic Republic of', 'Iran', 'Islamic Republic of Iran'), ('IQ', 'IRQ', 'Iraq', 'Republic of Iraq'), ('IS', 'ISL', 'Iceland', 'Republic of Iceland'), ('IL', 'ISR', 'Israel', 'State of Israel'), ('IT', 'ITA', 'Italy', 'Italian Republic'), ('JM', 'JAM', 'Jamaica'), ('JE', 'JEY', 'Jersey'), ('JO', 'JOR', 'Jordan', 'Hashemite Kingdom of Jordan'), ('JP', 'JPN', 'Japan'), ('KZ', 'KAZ', 'Kazakhstan', 'Republic of Kazakhstan'), ('KE', 'KEN', 'Kenya', 'Republic of Kenya'), ('KG', 'KGZ', 'Kyrgyzstan', 'Kyrgyz Republic'), ('KH', 'KHM', 'Cambodia', 'Kingdom of Cambodia'), ('KI', 'KIR', 'Kiribati', 'Republic of Kiribati'), ('KN', 'KNA', 'Saint Kitts and Nevis'), ('KR', 'KOR', 'Korea, Republic of', 'South Korea'), ('KW', 'KWT', 'Kuwait', 'State of Kuwait'), ('LA', 'LAO', "Lao People's Democratic Republic", 'Laos'), ('LB', 'LBN', 'Lebanon', 'Lebanese Republic'), ('LR', 'LBR', 'Liberia', 'Republic of Liberia'), ('LY', 'LBY', 'Libya'), ('LC', 'LCA', 'Saint Lucia'), ('LI', 'LIE', 'Liechtenstein', 'Principality of Liechtenstein'), ('LK', 'LKA', 'Sri Lanka', 'Democratic Socialist Republic of Sri Lanka'), ('LS', 'LSO', 'Lesotho', 'Kingdom of Lesotho'), ('LT', 'LTU', 'Lithuania', 'Republic of Lithuania'), ('LU', 'LUX', 'Luxembourg', 'Grand Duchy of Luxembourg'), ('LV', 'LVA', 'Latvia', 'Republic of Latvia'), ('MO', 'MAC', 'Macao', 'Macao Special Administrative Region of China'), ('MF', 'MAF', 'Saint Martin (French part)'), ('MA', 'MAR', 'Morocco', 'Kingdom of Morocco'), ('MC', 'MCO', 'Monaco', 'Principality of Monaco'), ('MD', 'MDA', 'Moldova, Republic of', 'Moldova', 'Republic of Moldova'), ('MG', 'MDG', 'Madagascar', 'Republic of Madagascar'), ('MV', 'MDV', 'Maldives', 'Republic of Maldives'), ('MX', 'MEX', 'Mexico', 'United Mexican States'), ('MH', 'MHL', 'Marshall Islands', 'Republic of the Marshall Islands'), ('MK', 'MKD', 'North Macedonia', 'Republic of North Macedonia'), ('ML', 'MLI', 'Mali', 'Republic of Mali'), ('MT', 'MLT', 'Malta', 'Republic of Malta'), ('MM', 'MMR', 'Myanmar', 'Republic of Myanmar'), ('ME', 'MNE', 'Montenegro'), ('MN', 'MNG', 'Mongolia'), ('MP', 'MNP', 'Northern Mariana Islands', 'Commonwealth of the Northern Mariana Islands'), ('MZ', 'MOZ', 'Mozambique', 'Republic of Mozambique'), ('MR', 'MRT', 'Mauritania', 'Islamic Republic of Mauritania'), ('MS', 'MSR', 'Montserrat'), ('MQ', 'MTQ', 'Martinique'), ('MU', 'MUS', 'Mauritius', 'Republic of Mauritius'), ('MW', 'MWI', 'Malawi', 'Republic of Malawi'), ('MY', 'MYS', 'Malaysia'), ('YT', 'MYT', 'Mayotte'), ('NA', 'NAM', 'Namibia', 'Republic of Namibia'), ('NC', 'NCL', 'New Caledonia'), ('NE', 'NER', 'Niger', 'Republic of the Niger'), ('NF', 'NFK', 'Norfolk Island'), ('NG', 'NGA', 'Nigeria', 'Federal Republic of Nigeria'), ('NI', 'NIC', 'Nicaragua', 'Republic of Nicaragua'), ('NU', 'NIU', 'Niue'), ('NL', 'NLD', 'Netherlands', 'Kingdom of the Netherlands'), ('NO', 'NOR', 'Norway', 'Kingdom of Norway'), ('NP', 'NPL', 'Nepal', 'Federal Democratic Republic of Nepal'), ('NR', 'NRU', 'Nauru', 'Republic of Nauru'), ('NZ', 'NZL', 'New Zealand'), ('OM', 'OMN', 'Oman', 'Sultanate of Oman'), ('PK', 'PAK', 'Pakistan', 'Islamic Republic of Pakistan'), ('PA', 'PAN', 'Panama', 'Republic of Panama'), ('PN', 'PCN', 'Pitcairn'), ('PE', 'PER', 'Peru', 'Republic of Peru'), ('PH', 'PHL', 'Philippines', 'Republic of the Philippines'), ('PW', 'PLW', 'Palau', 'Republic of Palau'), ('PG', 'PNG', 'Papua New Guinea', 'Independent State of Papua New Guinea'), ('PL', 'POL', 'Poland', 'Republic of Poland'), ('PR', 'PRI', 'Puerto Rico'), ('KP', 'PRK', "Korea, Democratic People's Republic of", 'North Korea', "Democratic People's Republic of Korea"), ('PT', 'PRT', 'Portugal', 'Portuguese Republic'), ('PY', 'PRY', 'Paraguay', 'Republic of Paraguay'), ('PS', 'PSE', 'Palestine, State of', 'the State of Palestine'), ('PF', 'PYF', 'French Polynesia'), ('QA', 'QAT', 'Qatar', 'State of Qatar'), ('RE', 'REU', 'Réunion'), ('RO', 'ROU', 'Romania'), ('RU', 'RUS', 'Russian Federation'), ('RW', 'RWA', 'Rwanda', 'Rwandese Republic'), ('SA', 'SAU', 'Saudi Arabia', 'Kingdom of Saudi Arabia'), ('SD', 'SDN', 'Sudan', 'Republic of the Sudan'), ('SN', 'SEN', 'Senegal', 'Republic of Senegal'), ('SG', 'SGP', 'Singapore', 'Republic of Singapore'), ('GS', 'SGS', 'South Georgia and the South Sandwich Islands'), ('SH', 'SHN', 'Saint Helena, Ascension and Tristan da Cunha'), ('SJ', 'SJM', 'Svalbard and Jan Mayen'), ('SB', 'SLB', 'Solomon Islands'), ('SL', 'SLE', 'Sierra Leone', 'Republic of Sierra Leone'), ('SV', 'SLV', 'El Salvador', 'Republic of El Salvador'), ('SM', 'SMR', 'San Marino', 'Republic of San Marino'), ('SO', 'SOM', 'Somalia', 'Federal Republic of Somalia'), ('PM', 'SPM', 'Saint Pierre and Miquelon'), ('RS', 'SRB', 'Serbia', 'Republic of Serbia'), ('SS', 'SSD', 'South Sudan', 'Republic of South Sudan'), ('ST', 'STP', 'Sao Tome and Principe', 'Democratic Republic of Sao Tome and Principe'), ('SR', 'SUR', 'Suriname', 'Republic of Suriname'), ('SK', 'SVK', 'Slovakia', 'Slovak Republic'), ('SI', 'SVN', 'Slovenia', 'Republic of Slovenia'), ('SE', 'SWE', 'Sweden', 'Kingdom of Sweden'), ('SZ', 'SWZ', 'Eswatini', 'Kingdom of Eswatini'), ('SX', 'SXM', 'Sint Maarten (Dutch part)'), ('SC', 'SYC', 'Seychelles', 'Republic of Seychelles'), ('SY', 'SYR', 'Syrian Arab Republic', 'Syria'), ('TC', 'TCA', 'Turks and Caicos Islands'), ('TD', 'TCD', 'Chad', 'Republic of Chad'), ('TG', 'TGO', 'Togo', 'Togolese Republic'), ('TH', 'THA', 'Thailand', 'Kingdom of Thailand'), ('TJ', 'TJK', 'Tajikistan', 'Republic of Tajikistan'), ('TK', 'TKL', 'Tokelau'), ('TM', 'TKM', 'Turkmenistan'), ('TL', 'TLS', 'Timor-Leste', 'Democratic Republic of Timor-Leste'), ('TO', 'TON', 'Tonga', 'Kingdom of Tonga'), ('TT', 'TTO', 'Trinidad and Tobago', 'Republic of Trinidad and Tobago'), ('TN', 'TUN', 'Tunisia', 'Republic of Tunisia'), ('TR', 'TUR', 'Türkiye', 'Republic of Türkiye'), ('TV', 'TUV', 'Tuvalu'), ('TW', 'TWN', 'Taiwan, Province of China', 'Taiwan'), ('TZ', 'TZA', 'Tanzania, United Republic of', 'Tanzania', 'United Republic of Tanzania'), ('UG', 'UGA', 'Uganda', 'Republic of Uganda'), ('UA', 'UKR', 'Ukraine'), ('UM', 'UMI', 'United States Minor Outlying Islands'), ('UY', 'URY', 'Uruguay', 'Eastern Republic of Uruguay'), ('US', 'USA', 'United States', 'United States of America'), ('UZ', 'UZB', 'Uzbekistan', 'Republic of Uzbekistan'), ('VA', 'VAT', 'Holy See (Vatican City State)'), ('VC', 'VCT', 'Saint Vincent and the Grenadines'), ('VE', 'VEN', 'Venezuela, Bolivarian Republic of', 'Venezuela', 'Bolivarian Republic of Venezuela'), ('VG', 'VGB', 'Virgin Islands, British', 'British Virgin Islands'), ('VI', 'VIR', 'Virgin Islands, U.S.', 'Virgin Islands of the United States'), ('VN', 'VNM', 'Viet Nam', 'Vietnam', 'Socialist Republic of Viet Nam'), ('VU', 'VUT', 'Vanuatu', 'Republic of Vanuatu'), ('WF', 'WLF', 'Wallis and Futuna'), ('WS', 'WSM', 'Samoa', 'Independent State of Samoa'), ('YE', 'YEM', 'Yemen', 'Republic of Yemen'), ('ZA', 'ZAF', 'South Africa', 'Republic of South Africa'), ('ZM', 'ZMB', 'Zambia', 'Republic of Zambia'), ('ZW', 'ZWE', 'Zimbabwe', 'Republic of Zimbabwe')]
@@ -89,21 +89,26 @@ CATALOG = [
  P('youtube','YouTube','sw_data','https://www.youtube.com/sw.js_data','json',n=1,path='0.2.0.0.1'),
  P('youtube','YouTube','html_region','https://www.youtube.com/','regex',n=1,path=r'"INNERTUBE_CONTEXT_GL"\s*:\s*"([A-Z]{2})"'),
  P('gemini','Gemini','rpc_location','https://gemini.google.com/_/BardChatUi/data/batchexecute','rpc',n=1,
-   data=urlencode({'f.req':json.dumps([[['K4WWud',json.dumps([[0],['en-US']]),None,'generic']]])}),
+   data='f.req='+json.dumps([[["K4WWud",json.dumps([[0],["en-US"]],separators=(',',':')),None,"generic"]]],separators=(',',':')),
    headers=('Content-Type: application/x-www-form-urlencoded',)),
  P('gemini','Gemini','html_alpha3','https://gemini.google.com/','regex',n=1,path=r',2,1,200,"([A-Z]{3})"'),
  P('google_terms','Google Terms','country_version','https://policies.google.com/terms?hl=en','terms','service_region',1),
  P('google_search','Google Search','homepage_footer','https://www.google.com/?hl=en','footer',n=2),
  P('google_search','Google Search','serp_ip_location','https://www.google.com/search?q=weather&hl=en&pws=0','serp',n=2),
  P('google_play','Google Play','footer','https://play.google.com/store','play',n=2),
- P('chatgpt','ChatGPT','bootstrap_region','https://ab.chatgpt.com/v1/initialize','json',n=1,path='derived_fields.country',data='{}',headers=('Content-Type: application/json',)),
+ P('chatgpt','ChatGPT','bootstrap_region','https://ab.chatgpt.com/v1/initialize','json',n=1,path='derived_fields.country',data='{}',headers=('Content-Type: application/json','Statsig-Api-Key: client-zUdXdSTygXJdzoE0sWTkP8GKTVsUMF2IRM7ShVO2JAG')),
  P('chatgpt','ChatGPT','web','https://chatgpt.com/','http','availability',1),
- P('claude','Claude','bootstrap','https://claude.ai/api/bootstrap','json',n=1,path='statsig.user.country',headers=('Anthropic-Client-Platform: android',)),
+ P('claude','Claude','bootstrap','https://claude.ai/api/bootstrap','json',n=1,path='statsig.user.country',headers=('Anthropic-Client-Platform: android','User-Agent: Claude com.anthropic.claude/1.261023.20 (Android 30) Claude/1.261023.20')),
  P('claude','Claude','web','https://claude.ai/','http','availability',1),
  P('netflix','Netflix','title_region','https://www.netflix.com/title/81280792','regex',path=r'"requestCountry"\s*:\s*\{\s*"id"\s*:\s*"([A-Z]{2})"'),
- P('netflix','Netflix / Fast','client_location','https://api.fast.com/netflix/speedtest/v2?https=true&urlCount=1','json',path='client.location.country'),
- P('spotify','Spotify','accounts_status','https://accounts.spotify.com/status','regex',path=r'"geoLocationCountryCode"\s*:\s*"([A-Z]{2})"'),
- P('spotify','Spotify','signup_region','https://spclient.wg.spotify.com/signup/public/v1/account/?validate=1','json',path='country'),
+ P('netflix','Netflix / Fast','client_location','https://api.fast.com/netflix/speedtest/v2?https=true&token=YXNkZmFzZGxmbnNkYWZoYXNkZmhrYWxm&urlCount=1','json',path='client.location.country',n=1),
+ P('spotify','Spotify','accounts_status','https://accounts.spotify.com/status','regex',path=r'"geoLocationCountryCode"\s*:\s*"([A-Z]{2})"',n=1),
+ P('spotify','Spotify','signup_region','https://spclient.wg.spotify.com/signup/public/v1/account/?validate=1&key=142b583129b2df829de3656f9eb484e6','json',path='country',headers=('X-Client-Id: 9a8d2f0ce77a4e248bb71fefcb557637',)),
+ # Public frontend application identifiers, not account/session credentials.
+ P('twitch','Twitch','graphql_region','https://gql.twitch.tv/gql','json',path='0.data.requestInfo.countryCode',n=1,
+   headers=('Content-Type: application/json','Client-Id: kimne78kx3ncx6brgo4mv6wki5h1ko'),
+   data='[{"operationName":"VerifyEmail_CurrentUser","variables":{},"extensions":{"persistedQuery":{"version":1,"sha256Hash":"f9e7dcdf7e99c314c82d8f7f725fab5f99d1df3d7359b53c9ae122deec590198"}}}]'),
+ P('reddit','Reddit','chat_widget','https://www.reddit.com/svc/shreddit/reddit-chat','regex',path=r'country="([A-Z]{2})"'),
  P('twitch','Twitch','page_region','https://www.twitch.tv/','regex',path=r'"countryCode"\s*:\s*"([A-Z]{2})"'),
  P('reddit','Reddit','not_found_region','https://www.reddit.com/api/v1/not-found','regex',path=r'country code:\s*([A-Z]{2})'),
  P('tiktok','TikTok','privacy_region','https://www.tiktok.com/api/v1/web-cookie-privacy/config?appId=1988','json',path='body.appProps.region'),
@@ -214,12 +219,12 @@ CATALOG += [
  P('youtube_music','YouTube Music','page_region','https://music.youtube.com/','regex',path=r'"INNERTUBE_CONTEXT_GL"\s*:\s*"([A-Z]{2})"'),
  P('youtube_premium','YouTube Premium','page_region','https://www.youtube.com/premium','regex',path=r'"INNERTUBE_CONTEXT_GL"\s*:\s*"([A-Z]{2})"'),
  P('sora','Sora','web','https://sora.com/','http','availability',2),
- P('chatgpt','ChatGPT','edge_client_location','https://chatgpt.com/cdn-cgi/trace','regex','service_edge_geo',2,path=r'(?m)^loc=([A-Z]{2})$'),
- P('claude','Claude','edge_client_location','https://claude.ai/cdn-cgi/trace','regex','service_edge_geo',2,path=r'(?m)^loc=([A-Z]{2})$'),
+ P('chatgpt','ChatGPT','edge_client_location','https://chatgpt.com/cdn-cgi/trace','regex','service_edge_geo',1,path=r'(?m)^loc=([A-Z]{2})$'),
+ P('claude','Claude','edge_client_location','https://claude.ai/cdn-cgi/trace','regex','service_edge_geo',1,path=r'(?m)^loc=([A-Z]{2})$'),
  P('sora','Sora','edge_client_location','https://sora.com/cdn-cgi/trace','regex','service_edge_geo',2,path=r'(?m)^loc=([A-Z]{2})$'),
  P('chatgpt','ChatGPT','compliance','https://api.openai.com/compliance/cookie_requirements','http','availability',2),
  P('grok','Grok','web_region','https://grok.com/','response_region',n=2),
- P('claude','Claude','bootstrap_country','https://claude.ai/api/bootstrap','response_region',n=2),
+ P('claude','Claude','bootstrap_country','https://claude.ai/api/bootstrap','response_region',n=2,headers=('Anthropic-Client-Platform: android','User-Agent: Claude com.anthropic.claude/1.261023.20 (Android 30) Claude/1.261023.20')),
 ]
 # Geographic breadth from the regional references; country parsing is attempted
 # for each actual service response, not inferred from its brand, domain or market.
@@ -345,6 +350,7 @@ def extract(p,body,headers,effective=None):
     elif p.parser=='plain':
         val=body.strip()
     elif p.parser=='rpc':
+        locations=set()
         for line in body.splitlines():
             if 'K4WWud' not in line: continue
             rows=decode(line)
@@ -354,8 +360,9 @@ def extract(p,body,headers,effective=None):
                     loc=at(decode(row[2]),'0.0')
                     if isinstance(loc,str):
                         bits=loc.rsplit(',',1)
-                        val=bits[-1].strip()
-                        city=bits[0].strip() if len(bits)>1 else None
+                        locations.add((country(bits[-1]),bits[0].strip() if len(bits)>1 else None))
+        locations={x for x in locations if x[0]}
+        if len(locations)==1: val,city=next(iter(locations))
     elif p.parser in ('accounts','footer','terms','serp','play'):
         page=Page(); page.feed(body)
         txt=' '.join(' '.join(page.text).split())
@@ -386,7 +393,7 @@ def extract(p,body,headers,effective=None):
         node=match(r'(?m)^colo=([A-Z]{3})$',body)
     return country(val), city if isinstance(city,str) and country(val) else None, node
 
-CHALLENGE=('cf_chl_opt','cf-browser-verification','<title>just a moment','unusual traffic from your computer network','g-recaptcha')
+CHALLENGE=('cf_chl_opt','cf-browser-verification','<title>just a moment','unusual traffic from your computer network','blocked by network security','id="captcha-form"')
 BLOCK=('unsupported_country_region_territory','country, region, or territory not supported',
        'not available in your country','not available in your region','not offered in your country',
        'not available in your area','forbidden location')
@@ -394,7 +401,7 @@ BLOCK=('unsupported_country_region_territory','country, region, or territory not
 def classify(p,family,code,body,headers,error=None,ms=None,effective=None,proxy=False,transport='native'):
     r=dict(service=p.service,label=p.label,method=p.method,kind=p.kind,source=p.url,http_method='POST' if p.data else 'GET',
            country=None,city=None,node=None,ip_version=family,family='IPv'+str(family),http_status=code,
-           latency_ms=ms,status='unknown',error=error,parser_version='3',effective_url=effective,
+           latency_ms=ms,status='unknown',error=error,parser_version='4',effective_url=effective,
            family_verified=not proxy,transport_family=family,signal_scope=('service_edge_client_location' if p.kind=='service_edge_geo' else 'edge' if p.kind=='cdn' else ('explicit_ip_database' if p.method=='explicit_ip' else 'provider_observed_location') if p.kind=='geoip' else 'registration' if p.kind=='registry' else 'observed_exit' if p.kind=='egress' else 'http_only' if p.kind=='availability' else 'service_signaled_region'),transport=transport,checked_at_utc=dt.datetime.now(dt.timezone.utc).isoformat())
     # Redirect query strings can contain ephemeral identifiers; export only origin/path.
     if effective:
@@ -418,6 +425,8 @@ def classify(p,family,code,body,headers,error=None,ms=None,effective=None,proxy=
     if error: return r
     if any(x in lower for x in CHALLENGE) or (effective and urlsplit(effective).path.startswith('/sorry/')):
         r['error']='challenge'; return r
+    if effective and urlsplit(effective).hostname in ('consent.google.com','consent.youtube.com'):
+        r['error']='consent_required'; return r
     if p.kind=='egress':
         if code==200 and r['observed_ip']:
             observed_family=ipaddress.ip_address(r['observed_ip']).version
@@ -476,7 +485,7 @@ class NativeHTTP:
         @CALLBACK
         def on_body(ptr,size,n,_):
             count=size*n
-            if len(body)+count>3_000_000: return 0
+            if len(body)+count>12_000_000: return 0
             body.extend(C.string_at(ptr,count)); return count
         @CALLBACK
         def on_header(ptr,size,n,_):
@@ -494,8 +503,8 @@ class NativeHTTP:
         try:
             # CURLOPT_* ABI constants. TLS verification remains enabled.
             for k,v in [(10002,p.url),(10004,proxy or ''),(10177,''),(113,1 if family==4 else 2),
-                        (99,1),(155,timeout*1000),(156,min(4,timeout)*1000),(52,1),(68,4),
-                        (181,2),(182,2),(10018,'Mozilla/5.0'),(10102,''),(20011,on_body),(20079,on_header)]:
+                        (99,1),(155,timeout*1000),(156,min(7,timeout)*1000),(52,1),(68,4),
+                        (181,2),(182,2),(10018,'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0'),(10102,''),(20011,on_body),(20079,on_header)]:
                 opt(k,v)
             if self.ca_file: opt(10065,self.ca_file)
             if bind: opt(10062,bind)
@@ -542,7 +551,7 @@ def execute(p,family,http,bind='',proxy='',timeout=8,fixture=None):
         return [primary,classify(regional,family,*args,**opts)]
     return [primary]
 
-def run(level,families,bind,proxy,timeout,addresses,emit,progress=lambda done,total:None,fixture=None):
+def run(level,families,bind,proxy,timeout,addresses,emit,progress=lambda done,total:None,fixture=None,bind6=''):
     selected=[(p,f) for p in CATALOG if p.level<=level for f in families]
     egress=[(p,f) for p,f in selected if p.kind=='egress']
     remaining=[(p,f) for p,f in selected if p.kind!='egress']
@@ -550,7 +559,13 @@ def run(level,families,bind,proxy,timeout,addresses,emit,progress=lambda done,to
     except (OSError,RuntimeError): http=None
 
     def safe_execute(p,f):
-        try:return execute(p,f,http,bind,proxy,timeout,fixture)
+        try:
+            chosen_bind=bind or (bind6 if f==6 and not proxy else '')
+            if f==6 and p.service=='ipinfo_exit':
+                p=replace(p,url='https://v6.ipinfo.io/json')
+            records=execute(p,f,http,chosen_bind,proxy,timeout,fixture)
+            for r in records: r['source_bind']=chosen_bind or None
+            return records
         except Exception:
             records=execute(p,f,None,bind,proxy,timeout,fixture={})
             for r in records: r.update(error='probe_internal_error',transport='native' if fixture is None else 'fixture')
@@ -585,7 +600,7 @@ def run(level,families,bind,proxy,timeout,addresses,emit,progress=lambda done,to
         for r in records:emit(r)
 
 def main():
-    level,families,bind,proxy,timeout,addr4,addr6,live=sys.argv[1:]
+    level,families,bind,proxy,timeout,addr4,addr6,live,*extra=sys.argv[1:]
     fixture_path=os.environ.get('VPS_AUDIT_OFFLINE_FIXTURE')
     fixture=None
     if fixture_path:
@@ -595,7 +610,7 @@ def main():
             width=8; fill=done*width//max(total,1)
             print('\r'+'█'*fill+'░'*(width-fill)+f' {done}/{total} · {done*100//max(total,1)}%',end='',file=sys.stderr,flush=True)
     run(int(level),[int(f) for f in families.split()],bind,proxy,int(timeout),{4:addr4,6:addr6},
-        lambda r:print(json.dumps(r,ensure_ascii=False,separators=(',',':'))),progress,fixture)
+        lambda r:print(json.dumps(r,ensure_ascii=False,separators=(',',':'))),progress,fixture,bind6=extra[0] if extra else '')
     if live=='1': print('\r'+' '*45+'\r',end='',file=sys.stderr,flush=True)
 
 if __name__=='__main__':
