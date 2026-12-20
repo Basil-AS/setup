@@ -4,6 +4,9 @@
 Tests the piped-script invocation without sending any network requests.
 """
 import os
+import fcntl
+import struct
+import termios
 import pty
 import select
 import signal
@@ -17,11 +20,12 @@ def run():
     pid, fd = pty.fork()
     if pid == 0:
         env = os.environ.copy()
-        env["LANG"] = "ru_RU.UTF-8"
+        env["LANG"] = "C"
         env.pop("LC_ALL", None)
         env.pop("LC_MESSAGES", None)
         env["TERM"] = "xterm-256color"
         env.pop("NO_COLOR", None)
+        fcntl.ioctl(0,termios.TIOCSWINSZ,struct.pack("HHHH",45,112,0,0))
         # Bash receives the script on stdin; the wizard must use /dev/tty.
         os.execvpe(
             "bash",
@@ -45,15 +49,19 @@ def run():
         raise AssertionError(f"Wizard did not display {fragment!r}. Recent: {output[-250:]!r}")
 
     try:
-        until("01 / ПОЛНОТА ТЕСТА".encode())
-        os.write(fd, b"2\n")
-        until(b"02 / IP FAMILY")
-        os.write(fd, b"1\n")
+        until("↑/↓ или цифра".encode())
+        os.write(fd, b"\x1b[A\r")
+        until("02 / СЕМЕЙСТВО IP".encode())
+        os.write(fd, b"b")
+        until("01 / УРОВЕНЬ ТЕСТИРОВАНИЯ".encode())
+        os.write(fd, b"2\r")
+        until("02 / СЕМЕЙСТВО IP".encode())
+        os.write(fd, b"1\r")
         until("03 / СЕРВИСЫ".encode())
-        os.write(fd, b"4\n")
+        os.write(fd, b"4\r")
         until(b"05 /")
-        os.write(fd, b"2\n")
-        until(b"Cancelled.")
+        os.write(fd, b"2\r")
+        until("Отменено.".encode())
         _, status = os.waitpid(pid, 0)
         completed = True
         assert os.waitstatus_to_exitcode(status) == 130

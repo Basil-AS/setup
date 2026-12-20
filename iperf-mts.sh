@@ -30,7 +30,7 @@ import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 
-VERSION = "2.3.0"
+VERSION = "2.3.1"
 LANGUAGE = "ru"
 PROFILES = {"quick":"Быстрый", "standard":"Обычный", "full":"Полный", "max":"Максимальный"}
 PROFILE_COLORS = {"quick":"32","standard":"36","full":"35","max":"33"}
@@ -335,7 +335,7 @@ def parse_args(argv):
     ]:
         profiles.add_argument(flag, dest="profile", action="store_const", const=profile, help=help_text)
     p.set_defaults(profile="standard")
-    p.add_argument("--lang", choices=("auto","ru","en"), default="auto", help="interface language: auto/ru/en")
+    p.add_argument("--lang", choices=("auto","ru","en"), default="ru", help="язык / language: ru (default), en, auto")
     p.add_argument("--interactive", action="store_true", help="открыть меню")
     p.add_argument("--non-interactive", action="store_true", help="без меню, даже без других параметров")
     p.add_argument("--udp", action="store_true", help="добавить UDP (один поток; при --bidir отдельно отдача/приём)")
