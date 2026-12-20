@@ -12,6 +12,21 @@ def probe(service,method):
 class TestProbes(unittest.TestCase):
     def result(self,s,m,body,code=200,**opts):
         return p.classify(probe(s,m),4,code,body,'',**opts)
+    def test_provider_traits_without_country_or_score(self):
+        import json
+        probe=p.P('ipapi_is','ipapi.is','explicit_ip','https://api.ipapi.is/?q=192.0.2.1','json','geoip',path='location.country_code')
+        r=p.classify(probe,4,200,json.dumps({'is_vpn':True,'is_proxy':False,'is_tor':'false'}),'')
+        self.assertIsNone(r['country'])
+        self.assertEqual(r['ip_traits'],{'vpn':True,'proxy':False})
+        r=p.classify(probe,4,403,'{"is_vpn": true}','')
+        self.assertNotIn('ip_traits',r)
+
+    def test_terms_nested_html(self):
+        probe=next(x for x in p.CATALOG if x.parser=='terms')
+        r=p.classify(probe,6,200,'<span>Country version: </span><b>Germany</b>','')
+        self.assertEqual(r['country'],'DE')
+        r=p.classify(probe,4,200,'Country version: Germany Country version: France','')
+        self.assertIsNone(r['country'])
     def test_accounts_and_iso(self):
         r=self.result('google','accounts_region',"<input value='DE' name='region'>")
         self.assertEqual(r['country'],'DE')

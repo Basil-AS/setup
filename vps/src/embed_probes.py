@@ -3,14 +3,16 @@ from pathlib import Path
 import sys
 base=Path(__file__).resolve().parents[1]
 script=base/'vps-audit.sh'
-start='# BEGIN GENERATED SERVICE PROBES\n'
-end='# END GENERATED SERVICE PROBES\n'
-source=(base/'src/service_probes.py').read_text()
 content=script.read_text()
-before,rest=content.split(start,1)
-_,after=rest.split(end,1)
-new=before+start+source.rstrip()+'\n'+end+after
+new=content
+for name, filename in [('SERVICE PROBES','service_probes.py'),('SPEEDTEST PROBE','speedtest_probe.py')]:
+    start='# BEGIN GENERATED '+name+'\n'
+    end='# END GENERATED '+name+'\n'
+    source=(base/'src'/filename).read_text()
+    before,rest=new.split(start,1)
+    _,after=rest.split(end,1)
+    new=before+start+source.rstrip()+'\n'+end+after
 if '--check' in sys.argv:
-    if new!=content: raise SystemExit('embedded service probe source is out of sync')
+    if new!=content: raise SystemExit('embedded probe source is out of sync')
 else:
     script.write_text(new)
