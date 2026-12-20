@@ -53,7 +53,7 @@ class Page(HTMLParser):
         if tag=='input' and attrs.get('name')=='region':
             self.regions.append(attrs.get('value',''))
         if self.footer_depth:
-            self.footer_depth+=1
+            if tag not in ('area','base','br','col','embed','hr','img','input','link','meta','param','source','track','wbr'): self.footer_depth+=1
         elif 'uU7dJb' in attrs.get('class','').split():
             self.footer_depth=1
     def handle_endtag(self,tag):
@@ -273,6 +273,53 @@ for s,l,u in [
 ]:
     CATALOG.append(P(s,l,'landing',u,'http','availability',3))
 
+# Direct product metadata, not language selectors or third-party GeoIP.
+CATALOG += [
+ P('disney','Disney+','request_location','https://www.disneyplus.com/','response_region',n=2),
+ P('disney','Disney+','market_redirect','https://www.disneyplus.com/','market_redirect','storefront_region',2,path=r'^/([a-z]{2})-([a-z]{2})(?:/|$)'),
+ P('max','HBO Max','market_redirect','https://www.hbomax.com/','market_redirect','storefront_region',2,path=r'^/([a-z]{2})/([a-z]{2})(?:/|$)'),
+ P('paramount','Paramount+','market_redirect','https://www.paramountplus.com/','market_redirect','storefront_region',2,path=r'^/([a-z]{2})(?:/|$)'),
+ P('spotify_signup','Spotify Signup','signup_region','https://spclient.wg.spotify.com/signup/public/v1/account/?validate=1&key=142b583129b2df829de3656f9eb484e6','json',path='country',headers=('X-Client-Id: 9a8d2f0ce77a4e248bb71fefcb557637',)),
+ P('reddit_guest','Reddit Guest','chat_widget','https://www.reddit.com/svc/shreddit/reddit-chat','regex',path=r'country="([A-Z]{2})"'),
+ P('youtube_premium','YouTube Premium','purchase_country','https://www.youtube.com/premium','regex',path=r'"countryCode"\s*:\s*"([A-Z]{2})"'),
+ P('youtube_music','YouTube Music','settings_country','https://music.youtube.com/','regex',path=r'"countryCode"\s*:\s*"([A-Z]{2})"'),
+ P('ookla','Ookla','client_config_xml','https://www.speedtest.net/speedtest-config.php','xml_client_country'),
+ P('bing','Bing','redirect_market','https://www.bing.com/search?q=weather','bing_redirect'),
+ P('playstation','PlayStation','store_country_cookie','https://store.playstation.com/','cookie',path=r'(?im)^set-cookie:[^\r\n]*?\bcountry=([A-Z]{2})(?:;|$)'),
+ P('primevideo','Prime Video','current_country','https://www.primevideo.com/','field',path='currentCountryCode'),
+ P('netflix','Netflix','request_country','https://www.netflix.com/','regex',path=r'"requestCountry"\s*:\s*\{\s*"id"\s*:\s*"([A-Z]{2})"'),
+ P('google_search','Google Search','homepage_geo','https://www.google.com/','footer',n=2),
+ P('sbs','SBS on Demand','network_context','https://www.sbs.com.au/api/v3/network?context=odwebsite','field',n=3,path='country_code'),
+]
+# An edge observation is not the application's region. Only accept genuine
+# trace replies from the service's own host, with an IP and valid PoP marker.
+# No other service or external GeoIP is used as a fallback.
+known_edge={q.service for q in CATALOG if q.kind=='service_edge_geo'}
+for q in tuple(CATALOG):
+    if q.kind not in ('availability','service_region','storefront_region') or q.service in known_edge:
+        continue
+    # Prefer the user-facing/actual API host if present, not a secondary metadata host.
+    primary=next((x for x in CATALOG if x.service==q.service and x.kind=='availability'),q)
+    host=urlsplit(primary.url).hostname
+    if not host or host.endswith(('.google.com','.youtube.com','.googleapis.com')): continue
+    CATALOG.append(P(q.service,primary.label,'host_edge_trace','https://'+host+'/cdn-cgi/trace',
+                     'trace_country','service_edge_geo',primary.level))
+    known_edge.add(q.service)
+# Always observe the AI API exits independently from the web endpoints, even
+# if a service already returned its own country. No authorization required.
+AI_EGRESS={'chatgpt','claude','sora','openai_api','anthropic_api','grok','grok_api'}
+CATALOG=[replace(q,parser='trace_country',method='edge_client_location' if q.service in AI_EGRESS else q.method)
+         if q.kind=='service_edge_geo' else q for q in CATALOG]
+
+# Net.Coffee's public-facing score is an external IP reputation claim, not
+# a platform country or a promise of account eligibility. On failure, query
+# a separately identified provider, IPQuery, with its own risk scale.
+def reputation_probe(addr,label,provider):
+    if provider=='netcoffee':
+        return P(provider,label,'explicit_ip','https://ip.net.coffee/api/iprisk/'+str(addr),'reputation','ip_reputation')
+    return P(provider,label,'explicit_ip','https://api.ipquery.io/'+str(addr),'reputation','ip_reputation')
+
+
 # Response-derived region attempts use a single request for both observations.
 # A generic language, storefront link, country catalogue, CDN PoP, ccTLD or
 # location of another service is deliberately never accepted.
@@ -282,7 +329,7 @@ REGION_JSON_PATHS=('client.country','client.countryCode','client.country_code',
     'geolocation.country','geolocation.countryCode','visitor.country','visitor.countryCode',
     'session.countryCode','session.location.countryCode','user.countryCode',
     'clientCountry','clientCountryCode','client_country','client_country_code','requestCountry',
-    'requestCountryCode','request_country','request_country_code','visitorCountry',
+    'requestCountryCode','request_country','request_country_code','currentRequestCountry','visitorCountry',
     'visitorCountryCode','visitor_country','userCountry','userCountryCode','ipCountry',
     'ipCountryCode','ip_country','ip_country_code','geoLocationCountryCode','geolocatedCountry',
     'GeolocatedCountry','currentLocationTerritory')
@@ -369,7 +416,11 @@ def extract(p,body,headers,effective=None):
         if p.parser=='accounts':
             vals={country(v) for v in page.regions if country(v)}
             val=next(iter(vals)) if len(vals)==1 else None
-        elif p.parser=='footer': val=' '.join(page.footer).strip()
+        elif p.parser=='footer':
+            val=' '.join(' '.join(page.footer).split())
+            if not country(val):
+                val=match(r'<(?:div|span)[^>]*class=["\'][^"\']*\buU7dJb\b[^"\']*["\'][^>]*>\s*([^<>]+)',body)
+
         elif p.parser=='terms':
             val=match(r'Country version:\s*([^<\n]{1,80})',body)
             if val is None:
@@ -379,9 +430,38 @@ def extract(p,body,headers,effective=None):
         elif p.parser=='serp':
             # Only explicit attribution, never locale or language.
             loc=match(r'([^<>]{1,100})</[^>]+>\s*[^<]{0,20}<[^>]+>\s*From your internet address',body)
+            if not loc:
+                parts=[' '.join(x.split()) for x in page.text if x.strip()]
+                for i,x in enumerate(parts):
+                    if x.casefold()=='from your internet address' and i:
+                        candidate=parts[i-1].strip()
+                        if country(candidate.rsplit(',',1)[-1]): loc=candidate
             if loc:
                 bits=loc.rsplit(',',1); val=bits[-1]; city=bits[0] if len(bits)>1 else None
         elif p.parser=='play': val=match(r'<div class="yVZQTb">([^<(]+)',body)
+    elif p.parser=='xml_client_country':
+        import xml.etree.ElementTree as ET
+        try:
+            root=ET.fromstring(body)
+            client=root.find('.//client')
+            if client is not None: val=client.get('country')
+        except ET.ParseError: pass
+    elif p.parser=='market_redirect':
+        dest=urlsplit(effective or '')
+        origin=urlsplit(p.url)
+        if dest.hostname==origin.hostname and dest.path!=origin.path:
+            m=re.match(p.path,dest.path,re.I)
+            if m: val=m.group(2) if p.service=='disney' else m.group(1)
+    elif p.parser=='bing_redirect':
+        if urlsplit(effective or '').hostname=='cn.bing.com': val='CN'
+    elif p.parser=='trace_country':
+        if urlsplit(effective or p.url).hostname==urlsplit(p.url).hostname:
+            ip=match(r'(?m)^ip=([^\r\n]+)\r?$',body)
+            pop=match(r'(?m)^colo=([A-Z]{3})\r?$',body)
+            try:
+                ipaddress.ip_address(ip)
+                if pop: val=match(r'(?m)^loc=([A-Z]{2})\r?$',body)
+            except (TypeError,ValueError): pass
     elif p.parser=='redirect_country':
         dest=urlsplit(effective or '')
         if dest.hostname in ('www.paramountplus.com','paramountplus.com'):
@@ -401,8 +481,8 @@ BLOCK=('unsupported_country_region_territory','country, region, or territory not
 def classify(p,family,code,body,headers,error=None,ms=None,effective=None,proxy=False,transport='native'):
     r=dict(service=p.service,label=p.label,method=p.method,kind=p.kind,source=p.url,http_method='POST' if p.data else 'GET',
            country=None,city=None,node=None,ip_version=family,family='IPv'+str(family),http_status=code,
-           latency_ms=ms,status='unknown',error=error,parser_version='4',effective_url=effective,
-           family_verified=not proxy,transport_family=family,signal_scope=('service_edge_client_location' if p.kind=='service_edge_geo' else 'edge' if p.kind=='cdn' else ('explicit_ip_database' if p.method=='explicit_ip' else 'provider_observed_location') if p.kind=='geoip' else 'registration' if p.kind=='registry' else 'observed_exit' if p.kind=='egress' else 'http_only' if p.kind=='availability' else 'service_signaled_region'),transport=transport,checked_at_utc=dt.datetime.now(dt.timezone.utc).isoformat())
+           latency_ms=ms,status='unknown',error=error,parser_version='5',effective_url=effective,
+           family_verified=not proxy,transport_family=family,signal_scope=('service_edge_client_location' if p.kind=='service_edge_geo' else 'storefront_redirect_market' if p.kind=='storefront_region' else 'edge' if p.kind=='cdn' else ('explicit_ip_database' if p.method=='explicit_ip' else 'provider_observed_location') if p.kind=='geoip' else 'registration' if p.kind=='registry' else 'observed_exit' if p.kind=='egress' else 'http_only' if p.kind=='availability' else 'service_signaled_region'),transport=transport,checked_at_utc=dt.datetime.now(dt.timezone.utc).isoformat())
     # Redirect query strings can contain ephemeral identifiers; export only origin/path.
     if effective:
         u=urlsplit(effective)
@@ -410,7 +490,7 @@ def classify(p,family,code,body,headers,error=None,ms=None,effective=None,proxy=
     obj=decode(body)
     observed=at(obj,'ip') or at(obj,'query') or at(obj,'client.ip') or at(obj,'location.ip')
     if p.service.startswith('cloudflare_') or p.kind=='service_edge_geo':
-        observed=match(r'(?m)^ip=([^\r\n]+)$',body)
+        observed=match(r'(?m)^ip=([^\r\n]+)\r?$',body)
     try: r['observed_ip']=str(ipaddress.ip_address(observed))
     except (ValueError,TypeError): r['observed_ip']=None
     if p.method=='explicit_ip':
@@ -433,6 +513,18 @@ def classify(p,family,code,body,headers,error=None,ms=None,effective=None,proxy=
             r.update(status='ip_observed',error=None,family_verified=observed_family==family)
         else: r['error']='observed_ip_unavailable'
         return r
+    if p.kind=='ip_reputation':
+        # No generic HTML or unvalidated values become a numeric score.
+        if code!=200 or not isinstance(obj,dict) or obj.get('success') is False or obj.get('error'):
+            r['error']='http_'+str(code) if code!=200 else 'reputation_unavailable';return r
+        score=at(obj,'trustScore') if p.service=='netcoffee' else at(obj,'risk.risk_score')
+        if type(score) not in (int,float) or not 0<=score<=100:
+            r['error']='reputation_score_unavailable';return r
+        r.update(status='reputation_observed',error=None,reputation_score=score,
+                 score_direction='higher_trust' if p.service=='netcoffee' else 'higher_risk',
+                 reputation_type=at(obj,'type') if isinstance(at(obj,'type'),str) else None,
+                 signal_scope='third_party_ip_reputation',country=None)
+        return r
     if p.kind=='availability':
         path=urlsplit(effective or '').path.casefold()
         if any(x in path for x in ('/servicerestricted','/unavailable','/geo-blocked','/region-restricted')):
@@ -452,6 +544,10 @@ def classify(p,family,code,body,headers,error=None,ms=None,effective=None,proxy=
             r['error']='cross_origin_redirect'; return r
     try: c,city,node=extract(p,body,headers,effective)
     except (ValueError,TypeError,AttributeError,IndexError): c=city=node=None
+    if p.kind=='service_edge_geo' and r['observed_ip']:
+        r['family_verified']=ipaddress.ip_address(r['observed_ip']).version==family
+        if not proxy and not r['family_verified']:
+            r['error']='observed_family_mismatch';return r
     if c or node:
         r.update(country=c,city=city,node=node,status='marker_observed',error=None)
     else: r['error']='marker_unavailable'
@@ -527,7 +623,7 @@ class NativeHTTP:
             lib.curl_easy_cleanup(handle)
             if slist: lib.curl_slist_free_all(slist)
 
-def execute(p,family,http,bind='',proxy='',timeout=8,fixture=None):
+def execute(p,family,http,bind='',proxy='',timeout=8,fixture=None,allow_db_v4=False):
     transport_family=family
     if fixture is not None:
         data=fixture.get(p.service+'/'+p.method+'/'+str(family),fixture.get(p.service+'/'+p.method,{}))
@@ -538,8 +634,7 @@ def execute(p,family,http,bind='',proxy='',timeout=8,fixture=None):
         args=http.request(p,family,bind,proxy,timeout)
         # Some databases accept an explicitly named IPv6 target but only
         # expose IPv4 transport. Never use this fallback for service probes.
-        if (p.method=='explicit_ip' and family==6 and not bind and not proxy
-                and p.service in ('ipinfo','ipapi_co','ipapi_is') and args[3]):
+        if (p.method=='explicit_ip' and family==6 and (not bind or allow_db_v4) and not proxy and args[3]):
             args=http.request(p,4,'','',timeout)
             transport_family=4
     opts=dict(proxy=bool(proxy),transport='fixture' if fixture is not None else 'native')
@@ -554,7 +649,8 @@ def execute(p,family,http,bind='',proxy='',timeout=8,fixture=None):
 def run(level,families,bind,proxy,timeout,addresses,emit,progress=lambda done,total:None,fixture=None,bind6=''):
     selected=[(p,f) for p in CATALOG if p.level<=level for f in families]
     egress=[(p,f) for p,f in selected if p.kind=='egress']
-    remaining=[(p,f) for p,f in selected if p.kind!='egress']
+    remaining=[(p,f) for p,f in selected if p.kind!='egress' and p.method!='host_edge_trace']
+    fallbacks=[(p,f) for p,f in selected if p.method=='host_edge_trace']
     try: http=NativeHTTP() if fixture is None else None
     except (OSError,RuntimeError): http=None
 
@@ -563,8 +659,10 @@ def run(level,families,bind,proxy,timeout,addresses,emit,progress=lambda done,to
             chosen_bind=bind or (bind6 if f==6 and not proxy else '')
             if f==6 and p.service=='ipinfo_exit':
                 p=replace(p,url='https://v6.ipinfo.io/json')
-            records=execute(p,f,http,chosen_bind,proxy,timeout,fixture)
-            for r in records: r['source_bind']=chosen_bind or None
+            records=execute(p,f,http,chosen_bind,proxy,timeout,fixture,allow_db_v4=bool(bind6 and not bind))
+            for r in records:
+                r['source_bind']=chosen_bind or None if r['transport_family']==f else None
+                if r['transport_family']!=f: r['requested_source_bind']=chosen_bind or None
             return records
         except Exception:
             records=execute(p,f,None,bind,proxy,timeout,fixture={})
@@ -589,15 +687,62 @@ def run(level,families,bind,proxy,timeout,addresses,emit,progress=lambda done,to
                         label=l+(' · '+str(addr) if len(valid)>1 else '')
                         p=P(s,label,'explicit_ip',u.format(ip=addr),'json','registry' if s in ('ripe','rdap') else 'geoip',path=path)
                         remaining.append((p,f))
-        total=len(egress)+len(remaining)
+        total=len(egress)+len(remaining)+len(fallbacks)
         progress(len(egress),total)
         results=[None]*len(remaining)
         pending={pool.submit(safe_execute,p,f):i for i,(p,f) in enumerate(remaining)}
         for done,job in enumerate(as_completed(pending),len(egress)+1):
             results[pending[job]]=job.result()
             progress(done,total)
-    for records in initial+results:
+        own={(r['service'],r['ip_version']) for group in results for r in group
+             if r['kind']=='service_region' and r['country']}
+        responding={(r['service'],r['ip_version']) for group in results for r in group
+             if r['http_status']}
+        edge_pending={}
+        edge_results=[None]*len(fallbacks)
+        completed=len(egress)+len(remaining)
+        for i,(p,f) in enumerate(fallbacks):
+            if (p.service,f) in own or (p.service,f) not in responding:
+                why='own_region_observed' if (p.service,f) in own else 'service_no_http_response'
+                edge_results[i]=[classify(p,f,None,'','',error=why,proxy=bool(proxy),transport='fixture' if fixture is not None else 'native')]
+                edge_results[i][0]['source_bind']=bind or (bind6 if f==6 and not proxy else None)
+                completed+=1
+                continue
+            edge_pending[pool.submit(safe_execute,p,f)]=i
+        progress(completed,total)
+        for done,job in enumerate(as_completed(edge_pending),completed+1):
+            edge_results[edge_pending[job]]=job.result()
+            progress(done,total)
+        # Query only actually observed AI exits, once per unique IP; never
+        # substitute the IP reported by another host. Bound total requests.
+        intelligence=[]
+        if level>=2:
+            exits={}
+            for group in results+edge_results:
+                for r in group:
+                    if (r['service'] in AI_EGRESS and r['kind']=='service_edge_geo'
+                        and r['status']=='marker_observed' and r['observed_ip'] and r['family_verified']):
+                        addr=ipaddress.ip_address(r['observed_ip'])
+                        if addr.is_global:
+                            exits.setdefault((r['ip_version'],addr),set()).add(r['label'])
+            for family in families:
+                targets=[(addr,labels) for (f,addr),labels in exits.items() if f==family][:4]
+                jobs={}
+                for addr,labels in targets:
+                    label=', '.join(sorted(labels))+' · '+str(addr)
+                    jobs[pool.submit(safe_execute,reputation_probe(addr,label+' · Net.Coffee','netcoffee'),family)]=(addr,label,labels)
+                for job in as_completed(jobs):
+                    addr,label,labels=jobs[job]
+                    group=job.result()
+                    for r in group:r['ai_services']=sorted(labels)
+                    intelligence.extend(group)
+                    if not any(r['status']=='reputation_observed' for r in group):
+                        group=safe_execute(reputation_probe(addr,label+' · IPQuery','ipquery'),family)
+                        for r in group:r['ai_services']=sorted(labels)
+                        intelligence.extend(group)
+    for records in initial+results+edge_results:
         for r in records:emit(r)
+    for r in intelligence:emit(r)
 
 def main():
     level,families,bind,proxy,timeout,addr4,addr6,live,*extra=sys.argv[1:]

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # VPS Audit: bounded, read-only-first Linux VPS inspection.
 set -u
-VERSION=0.5.1
+VERSION=0.6.0
 verbose=0; no_live=0; no_color=0; help_requested=0; started_seconds=$SECONDS
 original_locale="${LC_ALL:-${LC_MESSAGES:-${LANG:-C}}}"
 export LC_ALL=C
@@ -93,9 +93,9 @@ IPv[46]' iperf3 download') echo "${1:0:4} · iperf3 приём";;
 
 'OS') echo 'Операционная система';;
 'Kernel') echo 'Ядро Linux';;
-'Hypervisor') echo 'Гипервизор';;
+'Hypervisor') echo 'Виртуализация';;
 'CPU') echo 'Модель процессора (видимая)';;
-'vCPU') echo 'Виртуальные ядра';;
+'vCPU') echo 'Логические CPU';;
 'RAM') echo 'Оперативная память';;
 'CPU crypto instructions') echo 'Аппаратные инструкции';;
 'Uptime') echo 'Время работы';;
@@ -120,6 +120,7 @@ IPv[46]' iperf3 download') echo "${1:0:4} · iperf3 приём";;
 'Quality score') echo 'Итоговый рейтинг';;
 'Privacy') echo 'Конфиденциальность';;
 'IPv6 sources') echo 'Исходящие IPv6-адреса';;
+'IPv6 source') echo 'Выбранный IPv6';;
 'IPv4 outbound') echo 'Внешний IPv4';;
 'IPv6 outbound') echo 'Внешний IPv6';;
 'IPv4 route') echo 'Маршрут IPv4';;
@@ -167,6 +168,7 @@ label_en(){ case "$1" in
  'Версия') printf '%s\n' 'Version';;
  *) printf '%s\n' "$1";; esac; }
 value_ru(){ case "$1" in
+none) echo 'не обнаружена (bare metal)';;
 present) echo 'обнаружено';;
 'not exposed') echo 'не представлено в гостевой ОС';;
 unknown_or_denied) echo 'не подтверждён или запрещён';;
@@ -210,7 +212,7 @@ ui_columns(){
  [[ "$cols" =~ ^[0-9]{1,4}$ ]] || cols=80
  UI_COLS=$((10#$cols-1))
  ((UI_COLS<25)) && UI_COLS=25
- ((UI_COLS>112)) && UI_COLS=112
+ ((UI_COLS>160)) && UI_COLS=160
  return 0
 }
 ui_colors(){
@@ -234,8 +236,13 @@ ui_note(){
  value=$(ui_clean "$1"); width=$((UI_COLS-2))
  while [ -n "$value" ]; do
   ui_chunk "$value" "$width"
+  if (( ${#CHUNK}<${#value} )) && [[ "$CHUNK" == *" "* ]] && [[ "${value:${#CHUNK}:1}" != " " && "$CHUNK" != *" " ]]; then
+   local candidate="${CHUNK% *}"
+   if (( ${#candidate}>=width/2 )); then CHUNK=$candidate; fi
+  fi
   printf '  %s%s%s\n' "${2:-}" "$CHUNK" "$R"
   value=${value:${#CHUNK}}
+  value="${value# }"
  done
 }
 ui_chunk(){
@@ -266,7 +273,7 @@ ui_close(){
  ui_table=0
  local color=0
  [ -z "$R" ] || color=1
- python3 - "$UI_COLS" "$color" "$ui_file" "${ui_spec[@]}" <<'PYUI'
+ python3 - "$UI_COLS" "$color" "$ui_file" "$verbose" "${ui_spec[@]}" <<'PYUI'
 import sys
 # BEGIN GENERATED TERMINAL UI
 # Shared terminal renderer (embedded into both standalone tools).
@@ -297,19 +304,42 @@ def compact_city(name, width):
     return compact
 
 def wrap_cell(value, width):
-    """Wrap without dropping long addresses or status text."""
-    parts, part = [], ""
-    for c in clean_cell(value):
-        if c == "\n":
-            parts.append(part)
-            part = ""
-        elif visible_width(part+c) > width and part:
-            parts.append(part)
-            part = c
-        else:
-            part += c
-    parts.append(part)
-    return parts
+    """Prefer whitespace boundaries, breaking tokens only when they cannot fit."""
+    width=max(1,width)
+    result=[]
+    for paragraph in clean_cell(value).split("\n"):
+        line=""
+        for token in re.findall(r"\S+| +",paragraph):
+            if token.isspace():
+                if line: line+=token
+                continue
+            if line and visible_width(line+token)>width:
+                result.append(line.rstrip())
+                line=""
+            while visible_width(token)>width:
+                part=""
+                for c in token:
+                    if part and visible_width(part+c)>width: break
+                    part+=c
+                if line: result.append(line.rstrip());line=""
+                result.append(part)
+                token=token[len(part):]
+            line+=token
+        if line or not paragraph: result.append(line.rstrip())
+    return result or [""]
+
+def record_field(label,value,width=None,color=""):
+    """Keep long identifiers/addresses on the next full-width line when needed."""
+    width=WIDTH if width is None else width
+    label=clean_cell(tr(label)); value=clean_cell(tr(value))
+    prefix=label+": " if label else ""
+    if visible_width(prefix+value)<=width and "\n" not in value:
+        return [paint(prefix,"90")+(paint(value,color) if color else value)]
+    result=[paint(x,"90") for x in wrap_cell(label,width)] if label else []
+    indent="" if any(visible_width(token)>width-2 for token in value.split()) else "  "
+    for part in wrap_cell(value,max(1,width-len(indent))):
+        result.append(indent+(paint(part,color) if color else part))
+    return result
 
 def line(width=None):
     print(paint("─" * (width or WIDTH), "90"), flush=True)
@@ -331,13 +361,14 @@ class Table:
         self.right = set(right)
         self.limit = WIDTH if width is None else width
         self.compact=compact
+        self.key_value=compact and len(headers)==2 and headers[0] in ("Параметр","Parameter")
         self.separator = "  " if compact else " │ "
         sep_width = visible_width(self.separator)*(len(headers)-1)+(0 if compact else 4)
         self.vertical = sum(minimum)+sep_width > self.limit
         while not self.vertical and sum(self.widths)+sep_width > self.limit:
             pos = max(range(len(headers)), key=lambda i:self.widths[i]-minimum[i])
             self.widths[pos] -= 1
-        if not self.vertical and not compact:
+        if not self.vertical:
             extra = self.limit - sum(self.widths)-sep_width
             flexible = max(range(len(headers)),key=lambda i:ideal[i])
             self.widths[flexible] += extra
@@ -352,7 +383,7 @@ class Table:
                 print(paint(left+middle.join("─"*(w+2) for w in self.widths)+right, "90"), flush=True)
 
     def start(self):
-        if not self.vertical:
+        if not self.vertical and not self.key_value:
             self.rule("┌","┬","┐")
             self.row([(h,"1;36") for h in self.headers])
             self.rule()
@@ -361,6 +392,17 @@ class Table:
         values = [(clean_cell(tr(c[0])),c[1]) if isinstance(c,tuple) else (clean_cell(tr(c)),"") for c in cells]
         if len(values) != len(self.headers):
             raise ValueError("Неверное количество столбцов")
+        if self.compact and self.key_value:
+            label, value=values[0][0], values[1][0]
+            color=values[1][1]
+            if (self.vertical or visible_width(label)>self.widths[0]
+                    or any(visible_width(token)>self.widths[1] for token in value.split())):
+                return record_field(label,value,self.limit,color)
+        if self.compact and (self.vertical or any(
+                any(visible_width(token)>w for token in value.split())
+                for (value,_),w in zip(values,self.widths))):
+            return [chunk for header,(value,color) in zip(self.headers,values)
+                    if value for chunk in record_field(header,value,self.limit,color)]
         if self.vertical:
             return [paint(chunk,color) if color else chunk
                     for header,(value,color) in zip(self.headers,values)
@@ -383,13 +425,13 @@ class Table:
                 value = pad(parts[idx] if idx<len(parts) else "", w, "right" if j in self.right else "left")
                 fields.append(paint(value,color) if color else value)
             joined=paint(self.separator,"90").join(fields)
-            result.append(joined if self.compact else paint("│ ","90")+joined+paint(" │","90"))
+            result.append(joined.rstrip() if self.compact else paint("│ ","90")+joined+paint(" │","90"))
         return result
 
     def row(self, cells):
         for row in self.render(cells):
             print(row, flush=True)
-        if self.vertical:
+        if self.vertical and not self.compact:
             line(self.limit)
 
     def finish(self):
@@ -399,11 +441,11 @@ WIDTH=int(sys.argv[1])
 COLOR=sys.argv[2]=='1'
 tr=str
 path=sys.argv[3]
-spec=sys.argv[4:]
+spec=sys.argv[5:]
 headers=spec[::3]; ideal=list(map(int,spec[1::3])); minimum=list(map(int,spec[2::3]))
 with open(path,'rb') as f: fields=f.read().decode('utf-8',errors='replace').split(chr(0))
 if fields and fields[-1]=='': fields.pop()
-table=Table(headers,ideal,minimum)
+table=Table(headers,ideal,minimum,compact=sys.argv[4]!="1")
 table.start()
 stride=2*len(headers)
 for i in range(0,len(fields),stride):
@@ -711,12 +753,13 @@ fi
 headr 01 'HARDWARE / HYPERVISOR'
 os=$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | tr -d '"' | head -1)
 cpu=$(sed -n 's/^model name[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -1)
-virt=$(systemd-detect-virt 2>/dev/null || echo unknown)
+virt=$(systemd-detect-virt 2>/dev/null || true)
+[ -n "$virt" ] || virt=unknown
 vcpu=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
 ram=$(awk '/MemTotal:/ {printf "%.1f GiB",$2/1048576}' /proc/meminfo)
 row OS "$os"; row Kernel "$(uname -r)"; row Hypervisor "$virt"
 row CPU "$cpu"; row vCPU "$vcpu"; row RAM "$ram"
-rec os "$os"; rec cpu "$cpu"; rec virt "$virt"; rec vcpu "$vcpu"
+rec os "$os"; rec kernel "$(uname -r)"; rec cpu "$cpu"; rec virt "$virt"; rec vcpu "$vcpu"; rec ram "$ram"
 flags=" $(awk -F: '/^flags[ \t]*:|^Features[ \t]*:/ {print $2;exit}' /proc/cpuinfo) "
 cpu_group(){
  local items=$1 flag found=
@@ -742,7 +785,7 @@ fi
 if has dmidecode && [ "$(id -u)" -eq 0 ]; then
  ddr=$(dmidecode -t 17 2>/dev/null | awk -F: '/^[[:space:]]*Type: (DDR[345]|LPDDR[345])/ {gsub(/^ +/,"",$2);print $2;exit}')
  speed=$(dmidecode -t 17 2>/dev/null | awk -F: '/^[[:space:]]*Configured Memory Speed:/ {gsub(/^ +/,"",$2);print $2;exit}')
- if [ -n "$ddr" ]; then row 'Память (данные DMI)' "$ddr / $speed ($(say "данные гостевой ОС" "guest-visible"))"; fi
+ if [ -n "$ddr" ]; then row 'Память (данные DMI)' "$ddr / $speed ($(say "видимые данные DMI" "visible DMI data"))"; fi
 fi
 up=$(awk '{print int($1)}' /proc/uptime 2>/dev/null)
 if [[ "$up" =~ ^[0-9]+$ ]]; then
@@ -760,7 +803,13 @@ if [ -r /sys/fs/cgroup/memory.max ]; then val=$(cat /sys/fs/cgroup/memory.max); 
 if [ -r /proc/self/status ]; then val=$(awk '/^CapEff:/ {print $2}' /proc/self/status); rec effective_capabilities "$val"; [ "$verbose" = 0 ] || row 'Effective capabilities' "$val"; fi
 headr 02 'DISK / MEMORY'
 if has lsblk; then
- while IFS= read -r dev; do [ -z "$dev" ] || row "$(say 'Накопитель' 'Disk')" "$dev"; done < <(lsblk -dn -o NAME,SIZE,ROTA,MODEL 2>/dev/null | head -5)
+ while read -r kind dev; do
+  [ -n "$dev" ] || continue
+  rec storage_device "$kind $dev"
+  if [ "$verbose" = 1 ] || { [ "$kind" = disk ] && [[ "$dev" != zram* ]]; }; then
+   row "$(say 'Накопитель' 'Disk')" "$dev"
+  fi
+ done < <(lsblk -dn -o TYPE,NAME,SIZE,ROTA,MODEL 2>/dev/null | head -20)
 fi
 row "$(say 'Файловая система' 'Filesystem')" "$(df -hT / 2>/dev/null | tail -1 | awk '{printf "%s / %s", $2,$5}')"
 has free && row 'Доступно ОЗУ' "$(free -h | awk '/^Mem:/ {print $7}')"
@@ -908,15 +957,19 @@ for family in "${families[@]}"; do
   geo=$(curl_probe "-$family" -fsSL --connect-timeout 3 --max-time 6 "$geo_url" 2>/dev/null | tr -d '\r\n' || true)
   [[ "$geo" =~ ^[A-Z]{2}$ ]] || geo=unknown
   row "IPv$family IPinfo country" "$geo"; rec "country_$family" "$geo"
-  if has jq; then
+  if has python3; then
    info=$(curl_probe "-$family" -fsSL --max-time 7 "https://ipwho.is/$addr" 2>/dev/null || true)
-   cc=$(printf %s "$info" | jq -r 'if .success == true then .country_code else empty end' 2>/dev/null)
-   asn=$(printf %s "$info" | jq -r 'if .success == true then (.connection.asn|tostring) else empty end' 2>/dev/null)
+   read -r cc asn < <(printf '%s' "$info" | python3 -c 'import json,sys
+try:
+ d=json.load(sys.stdin)
+ if d.get("success") is True: print(d.get("country_code") or "unknown", (d.get("connection") or {}).get("asn") or "unknown")
+ else: print("unknown unknown")
+except (ValueError,TypeError,AttributeError): print("unknown unknown")')
    [[ "$cc" =~ ^[A-Z]{2}$ ]] || cc=unknown
    [[ "$asn" =~ ^[0-9]+$ ]] || asn=unknown
    row "IPv$family ipwho.is country" "$cc"; row "IPv$family ASN" "$asn"
    rec "asn_$family" "$asn"; rec "country_ipwho_$family" "$cc"
-   if profile_heavy; then
+   if profile_heavy && has jq; then
     rdap=$(curl_probe "-$family" -fsSL --connect-timeout 3 --max-time 8 "https://rdap.org/ip/$addr" 2>/dev/null || true)
     registry=$(printf %s "$rdap" | jq -r '.country // empty' 2>/dev/null)
     network=$(printf %s "$rdap" | jq -r '.name // empty' 2>/dev/null)
@@ -948,7 +1001,7 @@ for family in "${families[@]}"; do
       rec "peeringdb_type_$family" "$info_type"
      fi
     fi
-    if profile_heavy; then
+    if profile_heavy && has jq; then
      # Public, unauthenticated external classifiers: results are source claims, not facts.
      intel=$(curl_probe "-$family" -fsSL --connect-timeout 3 --max-time 8 "https://api.ipapi.is/?q=$addr" 2>/dev/null || true)
      for property in is_datacenter is_vpn is_proxy is_tor is_abuser; do
@@ -994,7 +1047,7 @@ if selected 6 && [ -z "$proxy$bind" ] && has ip && has curl; then
   while IFS= read -r src; do
    observed=$(command curl --noproxy "*" --proxy "" -6 --interface "$src" -fsSL --connect-timeout 2 --max-time 4 https://api6.ipify.org 2>/dev/null || true)
    verdict="failed_or_unknown"; [ "$observed" = "$src" ] && verdict=reachable
-   row "  $src" "$verdict"; rec ipv6_source "$src:$verdict"
+   row "$src" "$verdict"; rec ipv6_source "$src:$verdict"
   done <<< "$sources"
  fi
 fi
@@ -1223,7 +1276,7 @@ class Page(HTMLParser):
         if tag=='input' and attrs.get('name')=='region':
             self.regions.append(attrs.get('value',''))
         if self.footer_depth:
-            self.footer_depth+=1
+            if tag not in ('area','base','br','col','embed','hr','img','input','link','meta','param','source','track','wbr'): self.footer_depth+=1
         elif 'uU7dJb' in attrs.get('class','').split():
             self.footer_depth=1
     def handle_endtag(self,tag):
@@ -1443,6 +1496,53 @@ for s,l,u in [
 ]:
     CATALOG.append(P(s,l,'landing',u,'http','availability',3))
 
+# Direct product metadata, not language selectors or third-party GeoIP.
+CATALOG += [
+ P('disney','Disney+','request_location','https://www.disneyplus.com/','response_region',n=2),
+ P('disney','Disney+','market_redirect','https://www.disneyplus.com/','market_redirect','storefront_region',2,path=r'^/([a-z]{2})-([a-z]{2})(?:/|$)'),
+ P('max','HBO Max','market_redirect','https://www.hbomax.com/','market_redirect','storefront_region',2,path=r'^/([a-z]{2})/([a-z]{2})(?:/|$)'),
+ P('paramount','Paramount+','market_redirect','https://www.paramountplus.com/','market_redirect','storefront_region',2,path=r'^/([a-z]{2})(?:/|$)'),
+ P('spotify_signup','Spotify Signup','signup_region','https://spclient.wg.spotify.com/signup/public/v1/account/?validate=1&key=142b583129b2df829de3656f9eb484e6','json',path='country',headers=('X-Client-Id: 9a8d2f0ce77a4e248bb71fefcb557637',)),
+ P('reddit_guest','Reddit Guest','chat_widget','https://www.reddit.com/svc/shreddit/reddit-chat','regex',path=r'country="([A-Z]{2})"'),
+ P('youtube_premium','YouTube Premium','purchase_country','https://www.youtube.com/premium','regex',path=r'"countryCode"\s*:\s*"([A-Z]{2})"'),
+ P('youtube_music','YouTube Music','settings_country','https://music.youtube.com/','regex',path=r'"countryCode"\s*:\s*"([A-Z]{2})"'),
+ P('ookla','Ookla','client_config_xml','https://www.speedtest.net/speedtest-config.php','xml_client_country'),
+ P('bing','Bing','redirect_market','https://www.bing.com/search?q=weather','bing_redirect'),
+ P('playstation','PlayStation','store_country_cookie','https://store.playstation.com/','cookie',path=r'(?im)^set-cookie:[^\r\n]*?\bcountry=([A-Z]{2})(?:;|$)'),
+ P('primevideo','Prime Video','current_country','https://www.primevideo.com/','field',path='currentCountryCode'),
+ P('netflix','Netflix','request_country','https://www.netflix.com/','regex',path=r'"requestCountry"\s*:\s*\{\s*"id"\s*:\s*"([A-Z]{2})"'),
+ P('google_search','Google Search','homepage_geo','https://www.google.com/','footer',n=2),
+ P('sbs','SBS on Demand','network_context','https://www.sbs.com.au/api/v3/network?context=odwebsite','field',n=3,path='country_code'),
+]
+# An edge observation is not the application's region. Only accept genuine
+# trace replies from the service's own host, with an IP and valid PoP marker.
+# No other service or external GeoIP is used as a fallback.
+known_edge={q.service for q in CATALOG if q.kind=='service_edge_geo'}
+for q in tuple(CATALOG):
+    if q.kind not in ('availability','service_region','storefront_region') or q.service in known_edge:
+        continue
+    # Prefer the user-facing/actual API host if present, not a secondary metadata host.
+    primary=next((x for x in CATALOG if x.service==q.service and x.kind=='availability'),q)
+    host=urlsplit(primary.url).hostname
+    if not host or host.endswith(('.google.com','.youtube.com','.googleapis.com')): continue
+    CATALOG.append(P(q.service,primary.label,'host_edge_trace','https://'+host+'/cdn-cgi/trace',
+                     'trace_country','service_edge_geo',primary.level))
+    known_edge.add(q.service)
+# Always observe the AI API exits independently from the web endpoints, even
+# if a service already returned its own country. No authorization required.
+AI_EGRESS={'chatgpt','claude','sora','openai_api','anthropic_api','grok','grok_api'}
+CATALOG=[replace(q,parser='trace_country',method='edge_client_location' if q.service in AI_EGRESS else q.method)
+         if q.kind=='service_edge_geo' else q for q in CATALOG]
+
+# Net.Coffee's public-facing score is an external IP reputation claim, not
+# a platform country or a promise of account eligibility. On failure, query
+# a separately identified provider, IPQuery, with its own risk scale.
+def reputation_probe(addr,label,provider):
+    if provider=='netcoffee':
+        return P(provider,label,'explicit_ip','https://ip.net.coffee/api/iprisk/'+str(addr),'reputation','ip_reputation')
+    return P(provider,label,'explicit_ip','https://api.ipquery.io/'+str(addr),'reputation','ip_reputation')
+
+
 # Response-derived region attempts use a single request for both observations.
 # A generic language, storefront link, country catalogue, CDN PoP, ccTLD or
 # location of another service is deliberately never accepted.
@@ -1452,7 +1552,7 @@ REGION_JSON_PATHS=('client.country','client.countryCode','client.country_code',
     'geolocation.country','geolocation.countryCode','visitor.country','visitor.countryCode',
     'session.countryCode','session.location.countryCode','user.countryCode',
     'clientCountry','clientCountryCode','client_country','client_country_code','requestCountry',
-    'requestCountryCode','request_country','request_country_code','visitorCountry',
+    'requestCountryCode','request_country','request_country_code','currentRequestCountry','visitorCountry',
     'visitorCountryCode','visitor_country','userCountry','userCountryCode','ipCountry',
     'ipCountryCode','ip_country','ip_country_code','geoLocationCountryCode','geolocatedCountry',
     'GeolocatedCountry','currentLocationTerritory')
@@ -1539,7 +1639,11 @@ def extract(p,body,headers,effective=None):
         if p.parser=='accounts':
             vals={country(v) for v in page.regions if country(v)}
             val=next(iter(vals)) if len(vals)==1 else None
-        elif p.parser=='footer': val=' '.join(page.footer).strip()
+        elif p.parser=='footer':
+            val=' '.join(' '.join(page.footer).split())
+            if not country(val):
+                val=match(r'<(?:div|span)[^>]*class=["\'][^"\']*\buU7dJb\b[^"\']*["\'][^>]*>\s*([^<>]+)',body)
+
         elif p.parser=='terms':
             val=match(r'Country version:\s*([^<\n]{1,80})',body)
             if val is None:
@@ -1549,9 +1653,38 @@ def extract(p,body,headers,effective=None):
         elif p.parser=='serp':
             # Only explicit attribution, never locale or language.
             loc=match(r'([^<>]{1,100})</[^>]+>\s*[^<]{0,20}<[^>]+>\s*From your internet address',body)
+            if not loc:
+                parts=[' '.join(x.split()) for x in page.text if x.strip()]
+                for i,x in enumerate(parts):
+                    if x.casefold()=='from your internet address' and i:
+                        candidate=parts[i-1].strip()
+                        if country(candidate.rsplit(',',1)[-1]): loc=candidate
             if loc:
                 bits=loc.rsplit(',',1); val=bits[-1]; city=bits[0] if len(bits)>1 else None
         elif p.parser=='play': val=match(r'<div class="yVZQTb">([^<(]+)',body)
+    elif p.parser=='xml_client_country':
+        import xml.etree.ElementTree as ET
+        try:
+            root=ET.fromstring(body)
+            client=root.find('.//client')
+            if client is not None: val=client.get('country')
+        except ET.ParseError: pass
+    elif p.parser=='market_redirect':
+        dest=urlsplit(effective or '')
+        origin=urlsplit(p.url)
+        if dest.hostname==origin.hostname and dest.path!=origin.path:
+            m=re.match(p.path,dest.path,re.I)
+            if m: val=m.group(2) if p.service=='disney' else m.group(1)
+    elif p.parser=='bing_redirect':
+        if urlsplit(effective or '').hostname=='cn.bing.com': val='CN'
+    elif p.parser=='trace_country':
+        if urlsplit(effective or p.url).hostname==urlsplit(p.url).hostname:
+            ip=match(r'(?m)^ip=([^\r\n]+)\r?$',body)
+            pop=match(r'(?m)^colo=([A-Z]{3})\r?$',body)
+            try:
+                ipaddress.ip_address(ip)
+                if pop: val=match(r'(?m)^loc=([A-Z]{2})\r?$',body)
+            except (TypeError,ValueError): pass
     elif p.parser=='redirect_country':
         dest=urlsplit(effective or '')
         if dest.hostname in ('www.paramountplus.com','paramountplus.com'):
@@ -1571,8 +1704,8 @@ BLOCK=('unsupported_country_region_territory','country, region, or territory not
 def classify(p,family,code,body,headers,error=None,ms=None,effective=None,proxy=False,transport='native'):
     r=dict(service=p.service,label=p.label,method=p.method,kind=p.kind,source=p.url,http_method='POST' if p.data else 'GET',
            country=None,city=None,node=None,ip_version=family,family='IPv'+str(family),http_status=code,
-           latency_ms=ms,status='unknown',error=error,parser_version='4',effective_url=effective,
-           family_verified=not proxy,transport_family=family,signal_scope=('service_edge_client_location' if p.kind=='service_edge_geo' else 'edge' if p.kind=='cdn' else ('explicit_ip_database' if p.method=='explicit_ip' else 'provider_observed_location') if p.kind=='geoip' else 'registration' if p.kind=='registry' else 'observed_exit' if p.kind=='egress' else 'http_only' if p.kind=='availability' else 'service_signaled_region'),transport=transport,checked_at_utc=dt.datetime.now(dt.timezone.utc).isoformat())
+           latency_ms=ms,status='unknown',error=error,parser_version='5',effective_url=effective,
+           family_verified=not proxy,transport_family=family,signal_scope=('service_edge_client_location' if p.kind=='service_edge_geo' else 'storefront_redirect_market' if p.kind=='storefront_region' else 'edge' if p.kind=='cdn' else ('explicit_ip_database' if p.method=='explicit_ip' else 'provider_observed_location') if p.kind=='geoip' else 'registration' if p.kind=='registry' else 'observed_exit' if p.kind=='egress' else 'http_only' if p.kind=='availability' else 'service_signaled_region'),transport=transport,checked_at_utc=dt.datetime.now(dt.timezone.utc).isoformat())
     # Redirect query strings can contain ephemeral identifiers; export only origin/path.
     if effective:
         u=urlsplit(effective)
@@ -1580,7 +1713,7 @@ def classify(p,family,code,body,headers,error=None,ms=None,effective=None,proxy=
     obj=decode(body)
     observed=at(obj,'ip') or at(obj,'query') or at(obj,'client.ip') or at(obj,'location.ip')
     if p.service.startswith('cloudflare_') or p.kind=='service_edge_geo':
-        observed=match(r'(?m)^ip=([^\r\n]+)$',body)
+        observed=match(r'(?m)^ip=([^\r\n]+)\r?$',body)
     try: r['observed_ip']=str(ipaddress.ip_address(observed))
     except (ValueError,TypeError): r['observed_ip']=None
     if p.method=='explicit_ip':
@@ -1603,6 +1736,18 @@ def classify(p,family,code,body,headers,error=None,ms=None,effective=None,proxy=
             r.update(status='ip_observed',error=None,family_verified=observed_family==family)
         else: r['error']='observed_ip_unavailable'
         return r
+    if p.kind=='ip_reputation':
+        # No generic HTML or unvalidated values become a numeric score.
+        if code!=200 or not isinstance(obj,dict) or obj.get('success') is False or obj.get('error'):
+            r['error']='http_'+str(code) if code!=200 else 'reputation_unavailable';return r
+        score=at(obj,'trustScore') if p.service=='netcoffee' else at(obj,'risk.risk_score')
+        if type(score) not in (int,float) or not 0<=score<=100:
+            r['error']='reputation_score_unavailable';return r
+        r.update(status='reputation_observed',error=None,reputation_score=score,
+                 score_direction='higher_trust' if p.service=='netcoffee' else 'higher_risk',
+                 reputation_type=at(obj,'type') if isinstance(at(obj,'type'),str) else None,
+                 signal_scope='third_party_ip_reputation',country=None)
+        return r
     if p.kind=='availability':
         path=urlsplit(effective or '').path.casefold()
         if any(x in path for x in ('/servicerestricted','/unavailable','/geo-blocked','/region-restricted')):
@@ -1622,6 +1767,10 @@ def classify(p,family,code,body,headers,error=None,ms=None,effective=None,proxy=
             r['error']='cross_origin_redirect'; return r
     try: c,city,node=extract(p,body,headers,effective)
     except (ValueError,TypeError,AttributeError,IndexError): c=city=node=None
+    if p.kind=='service_edge_geo' and r['observed_ip']:
+        r['family_verified']=ipaddress.ip_address(r['observed_ip']).version==family
+        if not proxy and not r['family_verified']:
+            r['error']='observed_family_mismatch';return r
     if c or node:
         r.update(country=c,city=city,node=node,status='marker_observed',error=None)
     else: r['error']='marker_unavailable'
@@ -1697,7 +1846,7 @@ class NativeHTTP:
             lib.curl_easy_cleanup(handle)
             if slist: lib.curl_slist_free_all(slist)
 
-def execute(p,family,http,bind='',proxy='',timeout=8,fixture=None):
+def execute(p,family,http,bind='',proxy='',timeout=8,fixture=None,allow_db_v4=False):
     transport_family=family
     if fixture is not None:
         data=fixture.get(p.service+'/'+p.method+'/'+str(family),fixture.get(p.service+'/'+p.method,{}))
@@ -1708,8 +1857,7 @@ def execute(p,family,http,bind='',proxy='',timeout=8,fixture=None):
         args=http.request(p,family,bind,proxy,timeout)
         # Some databases accept an explicitly named IPv6 target but only
         # expose IPv4 transport. Never use this fallback for service probes.
-        if (p.method=='explicit_ip' and family==6 and not bind and not proxy
-                and p.service in ('ipinfo','ipapi_co','ipapi_is') and args[3]):
+        if (p.method=='explicit_ip' and family==6 and (not bind or allow_db_v4) and not proxy and args[3]):
             args=http.request(p,4,'','',timeout)
             transport_family=4
     opts=dict(proxy=bool(proxy),transport='fixture' if fixture is not None else 'native')
@@ -1724,7 +1872,8 @@ def execute(p,family,http,bind='',proxy='',timeout=8,fixture=None):
 def run(level,families,bind,proxy,timeout,addresses,emit,progress=lambda done,total:None,fixture=None,bind6=''):
     selected=[(p,f) for p in CATALOG if p.level<=level for f in families]
     egress=[(p,f) for p,f in selected if p.kind=='egress']
-    remaining=[(p,f) for p,f in selected if p.kind!='egress']
+    remaining=[(p,f) for p,f in selected if p.kind!='egress' and p.method!='host_edge_trace']
+    fallbacks=[(p,f) for p,f in selected if p.method=='host_edge_trace']
     try: http=NativeHTTP() if fixture is None else None
     except (OSError,RuntimeError): http=None
 
@@ -1733,8 +1882,10 @@ def run(level,families,bind,proxy,timeout,addresses,emit,progress=lambda done,to
             chosen_bind=bind or (bind6 if f==6 and not proxy else '')
             if f==6 and p.service=='ipinfo_exit':
                 p=replace(p,url='https://v6.ipinfo.io/json')
-            records=execute(p,f,http,chosen_bind,proxy,timeout,fixture)
-            for r in records: r['source_bind']=chosen_bind or None
+            records=execute(p,f,http,chosen_bind,proxy,timeout,fixture,allow_db_v4=bool(bind6 and not bind))
+            for r in records:
+                r['source_bind']=chosen_bind or None if r['transport_family']==f else None
+                if r['transport_family']!=f: r['requested_source_bind']=chosen_bind or None
             return records
         except Exception:
             records=execute(p,f,None,bind,proxy,timeout,fixture={})
@@ -1759,15 +1910,62 @@ def run(level,families,bind,proxy,timeout,addresses,emit,progress=lambda done,to
                         label=l+(' · '+str(addr) if len(valid)>1 else '')
                         p=P(s,label,'explicit_ip',u.format(ip=addr),'json','registry' if s in ('ripe','rdap') else 'geoip',path=path)
                         remaining.append((p,f))
-        total=len(egress)+len(remaining)
+        total=len(egress)+len(remaining)+len(fallbacks)
         progress(len(egress),total)
         results=[None]*len(remaining)
         pending={pool.submit(safe_execute,p,f):i for i,(p,f) in enumerate(remaining)}
         for done,job in enumerate(as_completed(pending),len(egress)+1):
             results[pending[job]]=job.result()
             progress(done,total)
-    for records in initial+results:
+        own={(r['service'],r['ip_version']) for group in results for r in group
+             if r['kind']=='service_region' and r['country']}
+        responding={(r['service'],r['ip_version']) for group in results for r in group
+             if r['http_status']}
+        edge_pending={}
+        edge_results=[None]*len(fallbacks)
+        completed=len(egress)+len(remaining)
+        for i,(p,f) in enumerate(fallbacks):
+            if (p.service,f) in own or (p.service,f) not in responding:
+                why='own_region_observed' if (p.service,f) in own else 'service_no_http_response'
+                edge_results[i]=[classify(p,f,None,'','',error=why,proxy=bool(proxy),transport='fixture' if fixture is not None else 'native')]
+                edge_results[i][0]['source_bind']=bind or (bind6 if f==6 and not proxy else None)
+                completed+=1
+                continue
+            edge_pending[pool.submit(safe_execute,p,f)]=i
+        progress(completed,total)
+        for done,job in enumerate(as_completed(edge_pending),completed+1):
+            edge_results[edge_pending[job]]=job.result()
+            progress(done,total)
+        # Query only actually observed AI exits, once per unique IP; never
+        # substitute the IP reported by another host. Bound total requests.
+        intelligence=[]
+        if level>=2:
+            exits={}
+            for group in results+edge_results:
+                for r in group:
+                    if (r['service'] in AI_EGRESS and r['kind']=='service_edge_geo'
+                        and r['status']=='marker_observed' and r['observed_ip'] and r['family_verified']):
+                        addr=ipaddress.ip_address(r['observed_ip'])
+                        if addr.is_global:
+                            exits.setdefault((r['ip_version'],addr),set()).add(r['label'])
+            for family in families:
+                targets=[(addr,labels) for (f,addr),labels in exits.items() if f==family][:4]
+                jobs={}
+                for addr,labels in targets:
+                    label=', '.join(sorted(labels))+' · '+str(addr)
+                    jobs[pool.submit(safe_execute,reputation_probe(addr,label+' · Net.Coffee','netcoffee'),family)]=(addr,label,labels)
+                for job in as_completed(jobs):
+                    addr,label,labels=jobs[job]
+                    group=job.result()
+                    for r in group:r['ai_services']=sorted(labels)
+                    intelligence.extend(group)
+                    if not any(r['status']=='reputation_observed' for r in group):
+                        group=safe_execute(reputation_probe(addr,label+' · IPQuery','ipquery'),family)
+                        for r in group:r['ai_services']=sorted(labels)
+                        intelligence.extend(group)
+    for records in initial+results+edge_results:
         for r in records:emit(r)
+    for r in intelligence:emit(r)
 
 def main():
     level,families,bind,proxy,timeout,addr4,addr6,live,*extra=sys.argv[1:]
@@ -1794,6 +1992,26 @@ PYPROBES
   ui_note "$(say 'ТЕСТОВЫЙ РЕЖИМ: сервисные ответы из фикстуры, не из сети.' 'TEST MODE: service responses are fixtures, not live network data.')" "$YL"
  fi
  # Keep full structured records separately from compact display rows.
+ view_families=("${families[@]}")
+ if [ "$verbose" = 0 ] && [ "${#families[@]}" = 2 ]; then
+  read -r active4 active6 < <(python3 - "$probe_file" <<'PYFAMILIES'
+import json,sys
+seen={4:False,6:False}
+for line in open(sys.argv[1]):
+ r=json.loads(line)
+ if r.get('http_status') and r.get('transport_family')==r.get('ip_version'):
+  seen[r['ip_version']]=True
+print(int(seen[4]),int(seen[6]))
+PYFAMILIES
+  )
+  if [ "$active4" = 1 ] && [ "$active6" = 0 ]; then
+   view_families=(4)
+   ui_note "$(say 'IPv6: ни один HTTP-метод не получил ответа. Пустой столбец скрыт; полные результаты — в JSON/--verbose.' 'IPv6: no HTTP methods responded. Empty column hidden; full results in JSON/--verbose.')" "$YL"
+  elif [ "$active4" = 0 ] && [ "$active6" = 1 ]; then
+   view_families=(6)
+   ui_note "$(say 'IPv4: ни один HTTP-метод не получил ответа. Пустой столбец скрыт; полные результаты — в JSON/--verbose.' 'IPv4: no HTTP methods responded. Empty column hidden; full results in JSON/--verbose.')" "$YL"
+  fi
+ fi
  while IFS= read -r record; do rec probe_json "$record"; done < "$probe_file"
  while IFS=$'\t' read -r kind label r4 r6; do
   if [ "$kind" = section ]; then
@@ -1804,16 +2022,18 @@ PYPROBES
     availability) ui_note "$(say 'HTTP / доступность (без аккаунта)' 'HTTP / availability (no account)')" "$CY";;
     geoip) ui_note "$(say 'GeoIP — адрес / наблюдение провайдера' 'GeoIP — explicit IP / provider observation')" "$CY";;
     registry) ui_note "$(say 'Регистрация сети' 'Network registration')" "$CY";;
+    storefront_region) ui_note "$(say 'Регион витрины (редирект)' 'Storefront market (redirect)')" "$CY";;
     service_edge_geo) ui_note "$(say 'Геолокация клиента на edge сервиса' 'Service edge client geolocation')" "$CY";;
+    ip_reputation) ui_note "$(say 'Репутация фактических IP выхода AI (внешние оценки)' 'Observed AI exit IP reputation (external scores)')" "$CY";;
     cdn) ui_note CDN "$CY";;
    esac
    svc_headers=("$(say 'Сервис' 'Service')" 29 14)
-   for fam in "${families[@]}"; do svc_headers+=("IPv$fam" 25 10); done
+   for fam in "${view_families[@]}"; do svc_headers+=("IPv$fam" 25 10); done
    ui_start "${svc_headers[@]}"
    continue
   fi
   cells=("$label" "")
-  for fam in "${families[@]}"; do
+  for fam in "${view_families[@]}"; do
    value=$r4; [ "$fam" = 4 ] || value=$r6
    color=$YL
    case "$value" in '✓ '*) color=$GN;; '○ '*) color=$CN;; '✕ '*) color=$RD;; esac
@@ -1830,7 +2050,7 @@ labels={}
 for line in open(path,encoding='utf-8'):
  r=json.loads(line)
  kind=r['kind']
- if verbose!='1' and kind in ('service_region','availability','service_edge_geo'):
+ if verbose!='1' and kind in ('service_region','availability','service_edge_geo','storefront_region'):
   kind='service_region'
   label=labels.setdefault(r['service'],r['label'])
  else: label=r['label']+(' · '+r['method'] if verbose=='1' else '')
@@ -1838,36 +2058,49 @@ for line in open(path,encoding='utf-8'):
  groups[kind].setdefault(key,defaultdict(list))[r['ip_version']].append(r)
 def view(rows):
  if not rows:return '—'
- countries=sorted({r['country'] for r in rows if r['country'] and r['kind']!='service_edge_geo'})
+ countries=sorted({r['country'] for r in rows if r['country'] and r['kind'] not in ('service_edge_geo','storefront_region')})
  edge=sorted({r['country'] for r in rows if r['country'] and r['kind']=='service_edge_geo'})
+ market=sorted({r['country'] for r in rows if r['country'] and r['kind']=='storefront_region'})
  cities=sorted({r['city'] for r in rows if r['city']})
  nodes=sorted({r['node'] for r in rows if r['node']})
  suffix=('*' if not all(r['family_verified'] for r in rows) else '')
  ips=sorted({r['observed_ip'] for r in rows if r['kind']=='egress' and r['status']=='ip_observed'})
  availability=[r for r in rows if r['kind']=='availability']
  regional=[r for r in rows if r['kind']=='service_region']
- if ips: value='✓ '+', '.join(ips)+suffix
+ reputation=[r for r in rows if r.get('status')=='reputation_observed']
+ if reputation:
+  r=reputation[0]
+  value='○ '+str(r['reputation_score'])+'/100 · '+(tr('доверие','trust') if r['score_direction']=='higher_trust' else tr('риск','risk'))+' · '+('Net.Coffee' if r['service']=='netcoffee' else 'IPQuery')+suffix
+ elif ips: value='✓ '+', '.join(ips)+suffix
  elif countries:
   value=('✓ ' if len(countries)==1 else '— ')+ '/'.join(countries)+suffix
   if cities:value+=' · '+', '.join(cities)
+ elif market: value='○ '+tr('витрина','market')+': '+ '/'.join(market)+suffix
  elif edge: value='○ edge: '+ '/'.join(edge)+suffix
  elif nodes: value='○ '+', '.join(nodes)+suffix
- else:value='—'+suffix
+ else:
+  reasons={r.get('error') or '' for r in rows if r['kind']!='service_edge_geo'}
+  if 'challenge' in reasons: why=tr('защита','challenge')
+  elif reasons and all('resolve' in e.lower() for e in reasons): why='DNS'
+  elif reasons and all('connect' in e.lower() or 'timed out' in e.lower() for e in reasons): why=tr('сеть','network')
+  elif 'marker_unavailable' in reasons: why=tr('нет региона','no region')
+  else: why=''
+  value='—'+(' '+why if why else '')+suffix
  if availability:
   states={r['status'] for r in availability}
   if 'region_rejected' in states:
    outcome='✕ '+tr('регион','region')
-  elif 'auth_required' in states:outcome='○ HTTP 401'
+  elif 'auth_required' in states:outcome='○ '+tr('нужен ключ','auth required')+' (401)'
   elif 'http_reachable' in states:outcome='○ HTTP '+str(next(r['http_status'] for r in availability if r['status']=='http_reachable'))
   else:
    codes=sorted({str(r['http_status']) for r in availability if r['http_status']})
    outcome='— HTTP '+ '/'.join(codes) if codes else '— HTTP'
-  value=(value+' · '+outcome) if regional else outcome+suffix
+  value=(value+' · '+outcome) if regional and (countries or edge or market or value!='—'+suffix) else outcome+suffix
  if verbose=='1':
   r=rows[0];value+=' · '+str(r['http_status'] or '—')+' · '+(str(r['latency_ms'])+' ms' if r['latency_ms'] is not None else '—')
   if r['error']:value+=' · '+r['error']
  return value.replace('\t',' ').replace('\n',' ')
-for kind in ('egress','service_region','availability','service_edge_geo','geoip','registry','cdn'):
+for kind in ('egress','service_region','availability','storefront_region','service_edge_geo','geoip','registry','cdn','ip_reputation'):
  if not groups[kind]:continue
  print('section',kind,'—','—',sep='\t')
  for (_,label),families in groups[kind].items():
@@ -1886,8 +2119,26 @@ sys.exit(0 if any(len(x)>1 for x in ips.values()) else 1)
 PYEXIT
  then ui_note "$(say 'Разные сервисы наблюдают разные исходящие IP. Сопоставляйте локации с учётом этого.' 'Providers observe different egress addresses. Interpret regional differences accordingly.')" "$YL"
  fi
+ # Compare the direct provider country with independent service markers.
+ # Disagreement is evidence of different classifications, not proof of routing manipulation.
+ while IFS=$'\t' read -r fam baseline detail; do
+  [ -n "$detail" ] || continue
+  ui_note "IPv$fam · Cloudflare GeoIP $baseline · $(say 'другие региональные маркеры' 'differing service markers'): $detail" "$YL"
+ done < <(python3 - "$probe_file" <<'PYDIFF'
+import json,sys
+from collections import defaultdict
+rows=[json.loads(line) for line in open(sys.argv[1])]
+base={r['ip_version']:r['country'] for r in rows if r['service']=='cloudflare_geo' and r['country']}
+different=defaultdict(set)
+for r in rows:
+ if r['kind']=='service_region' and r['country'] and r['ip_version'] in base and r['country']!=base[r['ip_version']]:
+  different[r['ip_version']].add(r['label']+' '+r['country'])
+for f,items in sorted(different.items()):
+ print(f,base[f],', '.join(sorted(items)),sep='\t')
+PYDIFF
+ )
  rm -f -- "$probe_file"
- ui_note "$(say '✓ наблюдаемый маркер; ○ ответ HTTP/CDN; — неизвестно. Доступ к модели, подписке и видео не подтверждён.' '✓ observed marker; ○ HTTP/CDN response; — unknown. Model, subscription and playback access not verified.')" "$DM"
+ ui_note "$(say '✓ маркер сервиса; ○ edge/витрина/HTTP; — неизвестно. Доступ к модели, подписке и видео не подтверждён.' '✓ service marker; ○ edge/storefront/HTTP; — unknown. Model, subscription and playback access not verified.')" "$DM"
  [ -z "$proxy" ] || ui_note "$(say '* Семейство выхода SOCKS или транспорта запроса не подтверждено.' '* SOCKS exit or query transport family unverified.')" "$YL"
 elif [ "$services_level" = none ]; then
  row 'Сервисы' "$(say 'отключены' 'disabled')"
@@ -1990,7 +2241,7 @@ headr 09 'FINAL SUMMARY'
 awg_status=$(mod amneziawg)
 ip6_status=$(awk -F '\t' '$1=="ipv6"{v=$2} END{print v}' "$tmp")
 fw6=$(sys net.ipv6.conf.all.forwarding)
-read -r checks_count unknown_services < <(python3 - "$tmp" <<'PYSUMMARY'
+read -r checks_count unknown_services sum4 sum6 conflict_count < <(python3 - "$tmp" <<'PYSUMMARY'
 import json,sys
 from collections import defaultdict
 groups=defaultdict(set)
@@ -2001,7 +2252,10 @@ for line in open(sys.argv[1]):
  if r['kind']=='service_region':
   codes=groups[(r['service'],r['ip_version'])]
   if r['country']:codes.add(r['country'])
-print(len(groups),sum(len(codes)!=1 for codes in groups.values()))
+def coverage(family):
+ selected=[codes for (svc,f),codes in groups.items() if f==family]
+ return str(sum(len(codes)==1 for codes in selected))+'/'+str(len(selected))
+print(len(groups),sum(len(codes)!=1 for codes in groups.values()),coverage(4),coverage(6),sum(len(codes)>1 for codes in groups.values()))
 PYSUMMARY
 )
 
@@ -2010,7 +2264,13 @@ if [ "$verbose" = 1 ]; then
  row 'Время выполнения' "$((SECONDS-started_seconds)) $(say 'с' 's')"
  ui_close
 else
- ui_note "$((checks_count-unknown_services))/$checks_count $(say 'регионов сервис/IP определено' 'service/family regions identified') · $((SECONDS-started_seconds)) $(say 'с' 's')" "$CN"
+ coverage=""
+ for fam in "${families[@]}"; do
+  count=$sum4; [ "$fam" = 4 ] || count=$sum6
+  coverage+="IPv$fam $count · "
+ done
+ ui_note "$(say 'Регионы сервисов' 'Service regions'): ${coverage}$((SECONDS-started_seconds)) $(say 'с' 's')" "$CN"
+ [ "$conflict_count" = 0 ] || ui_note "$(say 'Противоречивые региональные маркеры' 'Conflicting country markers'): $conflict_count" "$YL"
 fi
 if [ "$awg_status" = 'not detected' ]; then
  ui_note "$(say 'AmneziaWG: модуль не обнаружен; это не доказывает несовместимость ядра.' 'AmneziaWG: module not detected; kernel compatibility is not established.')" "$YL"
@@ -2118,7 +2378,7 @@ with open(sys.argv[1]) as f:
   checks.append(check)
 obj={
  'schema_version':2,
- 'tool':{'name':'VPS Audit','version':'0.5.1'},
+ 'tool':{'name':'VPS Audit','version':'0.6.0'},
  'generated_at_utc':datetime.now(timezone.utc).isoformat(),
  'profile':sys.argv[3],
  'results':data,

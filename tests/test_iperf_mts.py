@@ -36,6 +36,20 @@ class TestMTS(unittest.TestCase):
         mts.COLOR=False
         mts.WIDTH=79
         mts.LIVE=False
+    def test_target_ipv6_alternate(self):
+        default="2001:4860:4860::8888"
+        alternate="2001:4860:4860::8844"
+        net=network()
+        net[6].update(source=default,dev="eth0",addresses=[
+            {"address":default,"dev":"eth0"},{"address":alternate,"dev":"eth0"},
+            {"address":"2606:4700:4700::1111","dev":"tun0"}])
+        route=types.SimpleNamespace(stdout=json.dumps([{"prefsrc":default,"dev":"eth0"}]),returncode=0)
+        with patch.object(mts.shutil,"which",return_value="/mock/ip"),patch.object(mts,"output_of",return_value=route),patch.object(mts,"probe",side_effect=[("TIMEOUT",None,""),("OK",1,"")]) as probe:
+            self.assertEqual(mts.choose_ipv6_source("2001:db8::1",3333,net),alternate)
+            self.assertEqual(probe.call_args_list[-1].args,("2001:db8::1",3333,6,alternate))
+        with patch.object(mts.shutil,"which",return_value="/mock/ip"),patch.object(mts,"output_of",return_value=route),patch.object(mts,"probe",return_value=("OK",1,"")) as probe:
+            self.assertIsNone(mts.choose_ipv6_source("2001:db8::1",3333,net))
+            self.assertEqual(probe.call_count,1)
     def test_source_binding(self):
         a=mts.parse_args(["-6","--quick","--source-ipv6","2001:db8::2"])
         task={**row(),"ip_family":6,"address":"2001:db8::1"}
@@ -376,10 +390,11 @@ class TestMTS(unittest.TestCase):
             with self.subTest(cols=cols), contextlib.redirect_stdout(io.StringIO()) as capture, patch.dict(os.environ,{"COLUMNS":str(cols)}), patch.object(mts.shutil,"which",return_value="/mock/tool"), patch.object(mts,"resolve",side_effect=lambda host,fam:("OK",["192.0.2.1" if fam==4 else "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff"])), patch.object(mts,"ping",return_value=(None,100)), patch.object(mts,"output_of",side_effect=proc):
                 self.assertEqual(mts.main(["--full","--both","--server","msk","--server","pk","--lang","ru"]),0)
             lines=capture.getvalue().splitlines()
-            too_long=[l for l in lines if mts.visible_width(l)>max(25,min(112,cols-1))]
+            too_long=[l for l in lines if mts.visible_width(l)>max(25,min(160,cols-1))]
             self.assertFalse(too_long,too_long)
             self.assertIn("Адрес / DNS",capture.getvalue())
             self.assertIn("100,0%",capture.getvalue())
+            self.assertIn("2001:db8:ffff:ffff:ffff:ffff:ffff:ffff",capture.getvalue())
 
 
     def test_compact_pairs_and_duplex(self):

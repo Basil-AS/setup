@@ -17,4 +17,20 @@ class TerminalUITest(unittest.TestCase):
             self.assertNotIn('\x1b',result)
             self.assertTrue(all(ui.visible_width(line)<=width for line in result.splitlines()))
             self.assertIn('192.0.2.1',result.replace('\n','').replace(' ','').replace('│',''))
+    def test_modern_key_value_and_long_ip(self):
+        ip="2001:db8:ffff:ffff:ffff:ffff:ffff:ffff"
+        for width in (39,47,63,79,112,159):
+            table=ui.Table(["Параметр","Значение"],[30,48],[14,12],width=width,compact=True)
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                table.start()
+                table.row([ip,"reachable"])
+                table.row(["IPv6",ip])
+                table.finish()
+            result=out.getvalue()
+            self.assertEqual(result.count(ip),2)
+            self.assertNotIn("│",result)
+            self.assertTrue(all(ui.visible_width(line)<=width for line in result.splitlines()))
+    def test_record_field_full_width(self):
+        ip="2001:db8:ffff:ffff:ffff:ffff:ffff:ffff"
+        self.assertIn(ip,"\n".join(ui.record_field("Adr / DNS",ip,len(ip))))
 if __name__=='__main__':unittest.main()

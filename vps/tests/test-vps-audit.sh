@@ -212,7 +212,8 @@ for filename,limit in [('narrow.txt',46),('wide.txt',87),('verbose.txt',79)]:
     assert ('СВОДКА И РЕКОМЕНДАЦИИ' in clean) == (filename!='narrow.txt'), filename
     if filename=='wide.txt':
         assert 'Векторные инструкции CPU' not in clean
-        assert 'IPv6' not in next(line for line in clean.splitlines() if line.startswith('│') and 'Сервис ' in line and 'IPv4' in line)
+        assert 'IPv6' not in next(line for line in clean.splitlines() if 'Сервис ' in line and 'IPv4' in line)
+        assert not any(line.startswith(('┌','├','└','│')) for line in clean.splitlines())
     if filename=='verbose.txt':
         assert 'Векторные' in clean
 PYTEST

@@ -115,6 +115,53 @@ class TestProbes(unittest.TestCase):
             out=[]
             p.run(1,[6],'eth-test','',3,{},out.append,bind6='2001:db8::2')
         self.assertTrue(all(r['source_bind']=='eth-test' for r in out))
+    def test_edge_scope_and_strict_trace(self):
+        q=probe('netflix','host_edge_trace')
+        body='ip=192.0.2.1\nloc=DE\ncolo=FRA\n'
+        r=p.classify(q,4,200,body,'',effective=q.url)
+        self.assertEqual(r['country'],'DE')
+        self.assertEqual(r['kind'],'service_edge_geo')
+        self.assertIsNone(p.classify(q,4,200,'loc=DE','',effective=q.url)['country'])
+        self.assertIsNone(p.classify(q,4,200,body,'',effective='https://example.com/cdn-cgi/trace')['country'])
+        self.assertIsNone(p.classify(q,6,200,body,'',effective=q.url)['country'])
+    def test_storefront_and_xml(self):
+        q=probe('disney','market_redirect')
+        r=p.classify(q,4,200,'','',effective='https://www.disneyplus.com/en-de')
+        self.assertEqual(r['country'],'DE')
+        self.assertEqual(r['kind'],'storefront_region')
+        self.assertIsNone(p.classify(q,4,200,'','',effective=q.url)['country'])
+        self.assertEqual(self.result('ookla','client_config_xml','<settings><client country="DE"/></settings>')['country'],'DE')
+    def test_edge_fallback_only_for_missing_country(self):
+        rows=[]
+        f={'netflix/title_region':{'code':200,'body':'{}'},
+           'netflix/host_edge_trace':{'code':200,'body':'ip=192.0.2.1\nloc=DE\ncolo=FRA\n'}}
+        p.run(2,[4],'','',3,{},rows.append,fixture=f)
+        row=next(r for r in rows if r['service']=='netflix' and r['method']=='host_edge_trace')
+        self.assertEqual(row['country'],'DE')
+        self.assertTrue(all(r['country'] is None for r in rows if r['service']=='netflix' and r['kind']=='service_region'))
+
+    def test_ai_reputation_exact_observed_address(self):
+        rows=[]
+        f={'claude/edge_client_location':{'code':200,'body':'ip=8.8.8.8\nloc=DE\ncolo=FRA\n'},
+           'chatgpt/edge_client_location':{'code':200,'body':'ip=8.8.8.8\nloc=DE\ncolo=FRA\n'},
+           'netcoffee/explicit_ip':{'code':200,'body':'{"trustScore":72,"ip":"8.8.8.8","type":"hosting"}'}}
+        p.run(2,[4],'','',3,{},rows.append,fixture=f)
+        risk=[r for r in rows if r['kind']=='ip_reputation']
+        self.assertEqual(len(risk),1)
+        self.assertEqual(risk[0]['ai_services'],['ChatGPT','Claude'])
+        self.assertEqual(risk[0]['queried_ip'],'8.8.8.8')
+        self.assertEqual(risk[0]['reputation_score'],72)
+        self.assertIsNone(risk[0]['country'])
+        self.assertEqual(risk[0]['score_direction'],'higher_trust')
+        f['netcoffee/explicit_ip']['body']='{"trustScore":99,"ip":"1.1.1.1"}'
+        f['ipquery/explicit_ip']={'code':200,'body':'{"ip":"8.8.8.8","risk":{"risk_score":21}}'}
+        rows=[]
+        p.run(2,[4],'','',3,{},rows.append,fixture=f)
+        risk=[r for r in rows if r['kind']=='ip_reputation']
+        self.assertEqual(len(risk),2)
+        self.assertEqual(risk[0]['error'],'provider_ip_mismatch')
+        self.assertEqual(risk[1]['score_direction'],'higher_risk')
+        self.assertEqual(risk[1]['reputation_score'],21)
     def test_native_error(self):
         # No external traffic: the reserved local port is deliberately not in use.
         try: http=p.NativeHTTP()

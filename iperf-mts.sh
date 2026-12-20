@@ -30,7 +30,7 @@ import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 
-VERSION = "2.4.1"
+VERSION = "2.5.0"
 LANGUAGE = "ru"
 PROFILES = {"quick":"Быстрый", "standard":"Обычный", "full":"Полный", "max":"Максимальный"}
 PROFILE_COLORS = {"quick":"32","standard":"36","full":"35","max":"33"}
@@ -58,7 +58,7 @@ ST = {"OK": "Готово", "BUSY": "Занят", "FAIL": "Ошибка", "TIMEO
 PALETTE = {"OK": "32", "BUSY": "33", "FAIL": "31", "TIMEOUT": "31",
            "NO_DNS": "33", "DNS_TIMEOUT": "33", "NO_ROUTE": "33", "REFUSED": "31",
            "UNSUPPORTED": "33", "CANCELLED": "90"}
-FIELDS = ["city", "hostname", "ip_family", "address", "protocol", "mode", "streams",
+FIELDS = ["city", "hostname", "ip_family", "address", "source_bind", "protocol", "mode", "streams",
           "status", "attempts", "udp_rate", "upload_mbps", "download_mbps", "upload_retransmits",
           "download_retransmits", "upload_sender_mbps", "download_sender_mbps", "upload_bytes", "download_bytes", "udp_lost_percent",
           "udp_jitter_ms", "rtt_ms", "local_cpu_percent", "remote_cpu_percent",
@@ -174,19 +174,42 @@ def compact_city(name, width):
     return compact
 
 def wrap_cell(value, width):
-    """Wrap without dropping long addresses or status text."""
-    parts, part = [], ""
-    for c in clean_cell(value):
-        if c == "\n":
-            parts.append(part)
-            part = ""
-        elif visible_width(part+c) > width and part:
-            parts.append(part)
-            part = c
-        else:
-            part += c
-    parts.append(part)
-    return parts
+    """Prefer whitespace boundaries, breaking tokens only when they cannot fit."""
+    width=max(1,width)
+    result=[]
+    for paragraph in clean_cell(value).split("\n"):
+        line=""
+        for token in re.findall(r"\S+| +",paragraph):
+            if token.isspace():
+                if line: line+=token
+                continue
+            if line and visible_width(line+token)>width:
+                result.append(line.rstrip())
+                line=""
+            while visible_width(token)>width:
+                part=""
+                for c in token:
+                    if part and visible_width(part+c)>width: break
+                    part+=c
+                if line: result.append(line.rstrip());line=""
+                result.append(part)
+                token=token[len(part):]
+            line+=token
+        if line or not paragraph: result.append(line.rstrip())
+    return result or [""]
+
+def record_field(label,value,width=None,color=""):
+    """Keep long identifiers/addresses on the next full-width line when needed."""
+    width=WIDTH if width is None else width
+    label=clean_cell(tr(label)); value=clean_cell(tr(value))
+    prefix=label+": " if label else ""
+    if visible_width(prefix+value)<=width and "\n" not in value:
+        return [paint(prefix,"90")+(paint(value,color) if color else value)]
+    result=[paint(x,"90") for x in wrap_cell(label,width)] if label else []
+    indent="" if any(visible_width(token)>width-2 for token in value.split()) else "  "
+    for part in wrap_cell(value,max(1,width-len(indent))):
+        result.append(indent+(paint(part,color) if color else part))
+    return result
 
 def line(width=None):
     print(paint("─" * (width or WIDTH), "90"), flush=True)
@@ -208,13 +231,14 @@ class Table:
         self.right = set(right)
         self.limit = WIDTH if width is None else width
         self.compact=compact
+        self.key_value=compact and len(headers)==2 and headers[0] in ("Параметр","Parameter")
         self.separator = "  " if compact else " │ "
         sep_width = visible_width(self.separator)*(len(headers)-1)+(0 if compact else 4)
         self.vertical = sum(minimum)+sep_width > self.limit
         while not self.vertical and sum(self.widths)+sep_width > self.limit:
             pos = max(range(len(headers)), key=lambda i:self.widths[i]-minimum[i])
             self.widths[pos] -= 1
-        if not self.vertical and not compact:
+        if not self.vertical:
             extra = self.limit - sum(self.widths)-sep_width
             flexible = max(range(len(headers)),key=lambda i:ideal[i])
             self.widths[flexible] += extra
@@ -229,7 +253,7 @@ class Table:
                 print(paint(left+middle.join("─"*(w+2) for w in self.widths)+right, "90"), flush=True)
 
     def start(self):
-        if not self.vertical:
+        if not self.vertical and not self.key_value:
             self.rule("┌","┬","┐")
             self.row([(h,"1;36") for h in self.headers])
             self.rule()
@@ -238,6 +262,17 @@ class Table:
         values = [(clean_cell(tr(c[0])),c[1]) if isinstance(c,tuple) else (clean_cell(tr(c)),"") for c in cells]
         if len(values) != len(self.headers):
             raise ValueError("Неверное количество столбцов")
+        if self.compact and self.key_value:
+            label, value=values[0][0], values[1][0]
+            color=values[1][1]
+            if (self.vertical or visible_width(label)>self.widths[0]
+                    or any(visible_width(token)>self.widths[1] for token in value.split())):
+                return record_field(label,value,self.limit,color)
+        if self.compact and (self.vertical or any(
+                any(visible_width(token)>w for token in value.split())
+                for (value,_),w in zip(values,self.widths))):
+            return [chunk for header,(value,color) in zip(self.headers,values)
+                    if value for chunk in record_field(header,value,self.limit,color)]
         if self.vertical:
             return [paint(chunk,color) if color else chunk
                     for header,(value,color) in zip(self.headers,values)
@@ -260,13 +295,13 @@ class Table:
                 value = pad(parts[idx] if idx<len(parts) else "", w, "right" if j in self.right else "left")
                 fields.append(paint(value,color) if color else value)
             joined=paint(self.separator,"90").join(fields)
-            result.append(joined if self.compact else paint("│ ","90")+joined+paint(" │","90"))
+            result.append(joined.rstrip() if self.compact else paint("│ ","90")+joined+paint(" │","90"))
         return result
 
     def row(self, cells):
         for row in self.render(cells):
             print(row, flush=True)
-        if self.vertical:
+        if self.vertical and not self.compact:
             line(self.limit)
 
     def finish(self):
@@ -902,6 +937,32 @@ def probe(addr, port, family, source=None):
         status = "REFUSED" if e.errno == errno.ECONNREFUSED else "NO_ROUTE" if e.errno in (errno.ENETUNREACH, errno.EHOSTUNREACH) else "FAIL"
         return status, None, str(e)
 
+def choose_ipv6_source(addr,port,network):
+    """Only try another source on the actual target's kernel-selected interface."""
+    if not network or network[6]["state"]!="ready": return None
+    local=network[6]["addresses"]
+    if len(local)<2 or not shutil.which("ip"): return None
+    try:
+        proc=output_of(["ip","-j","-6","route","get",addr],2)
+        route=json.loads(proc.stdout)[0]
+        if proc.returncode or not isinstance(route,dict):return None
+        dev=route.get("dev"); default=route.get("prefsrc") or route.get("src")
+        if not dev or not default:return None
+        alternatives=[entry["address"] for entry in local if entry["dev"]==dev
+                      and entry["address"]!=default and ipaddress.ip_address(entry["address"]).is_global]
+    except (OSError,ValueError,TypeError,IndexError,KeyError,subprocess.TimeoutExpired):
+        return None
+    if not alternatives:return None
+    # Successful default TCP route stays untouched; only switch on a real
+    # target connection failure and an independently successful alternate.
+    status,_,_=probe(addr,port,6)
+    if status=="OK":return None
+    for source in alternatives[:3]:
+        status,_,_=probe(addr,port,6,source)
+        if status=="OK":return source
+    return None
+
+
 def ping(addr, family, source=None):
     if not shutil.which("ping"):
         return None, None
@@ -1100,7 +1161,7 @@ def stream_run(cmd, timeout, on_interval):
     return json.dumps(obj), b"".join(errors).decode("utf-8","replace"), rc, "\n".join(raw)
 
 def test_task(task, a, attempt, out, on_interval=None):
-    source=getattr(a,f"source_ipv{task['ip_family']}",None)
+    source=getattr(a,f"source_ipv{task['ip_family']}",None) or task.get('source_bind')
     if source: task["source_bind"]=source
     if task["mode"] == "check":
         status, rtt, error = probe(task["address"], a.port, task["ip_family"], source) if source else probe(task["address"], a.port, task["ip_family"])
@@ -1382,49 +1443,49 @@ def compact_report(rows,endpoints,a):
     check=a.precheck
     has_ping=not a.no_ping
     geo_used=any(geo_label(e) for e in endpoints)
-    # Merge fields when columns cannot fit. Never remove addresses or actual metrics.
-    wide=WIDTH>=108
-    medium=WIDTH>=90
+    # Endpoint metadata is outside the measurement grid. Preserve full IP/DNS
+    # tokens and spend the remaining width on actual performance metrics.
     if check:
-        headers=["Узел / IP","Адрес / DNS","TCP-порт","Порт, мс"]+(["ICMP, мс / %"] if has_ping else [])
-        ideal=[24,39,14,12]+([18] if has_ping else [])
-        minimum=[12,13,7,7]+([11] if has_ping else [])
-    elif wide:
-        headers=["Узел / IP","Адрес / DNS","Тест","↑ Мбит/с","↓ Мбит/с"]+(["ICMP, мс / %"] if has_ping else [])+["Качество"]
-        ideal=[19,28,12,10,10]+([16] if has_ping else [])+[22]
-        minimum=[12,13,9,8,8]+([11] if has_ping else [])+[14]
-    elif medium:
-        headers=["Узел / IP","Адрес / DNS","Тест","↑ Мбит/с","↓ Мбит/с","Качество"]
-        ideal=[15,25,11,9,9,24]; minimum=[10,13,9,8,8,14]
+        headers=["TCP-порт","Порт, мс"]
+        ideal=[20,14]; minimum=[10,8]
+        right=(1,)
     else:
-        headers=["Узел / IP","Адрес / DNS","Результат"]
-        ideal=[17,22,40]; minimum=[10,12,17]
-    t=Table(headers,ideal,minimum,right=(3,4) if not check and medium else ())
-    t.start()
+        headers=["Тест","↑ Мбит/с","↓ Мбит/с","Качество"]
+        ideal=[13,12,12,32]; minimum=[9,8,8,16]
+        right=(1,2)
+    t=None
     seen=set()
     for (key,proto,n,target,kind),ds in grouped:
         first=key not in seen
         seen.add(key)
         sample=next(iter(ds.values()))
         e=lookup.get(key,{**sample,"addresses":[sample["address"]] if sample.get("address") else []})
-        city=compact_city(tr(sample["city"]),t.widths[0]) if not t.vertical else tr(sample["city"])
+        city=tr(sample["city"])
         family=f"IPv{sample['ip_family']}"
-        node=(city+" "+family if visible_width(city+" "+family)<=t.widths[0] else city+"\n"+family) if first else ""
-        addr=endpoint_address(e) if first else ""
-        geo=geo_label(e)
-        if geo and first:
-            addr+="\n"+geo
-        icmp="—"
-        if first and has_ping:
-            rtt=e.get("icmp_rtt_ms")
-            loss=e.get("icmp_loss_percent")
-            icmp=(number(rtt,2) if rtt is not None else "—")+"/"+(number(loss,1)+"%" if loss is not None else "—")
+        if first:
+            if t: t.finish()
+            print()
+            for chunk in wrap_cell(city+"  ·  "+family,WIDTH):
+                print(paint(chunk,"1;36"))
+            for line_ in record_field("Адрес / DNS",endpoint_address(e),WIDTH):
+                print(line_)
+            source=e.get("source_bind") or sample.get("source_bind")
+            if source:
+                for line_ in record_field(localize("Исходный адрес","Source address"),source,WIDTH):
+                    print(line_)
+            geo=geo_label(e)
+            if geo:
+                for line_ in record_field(localize("GeoIP / ASN","GeoIP / ASN"),geo,WIDTH): print(line_)
+            if has_ping:
+                rtt=e.get("icmp_rtt_ms")
+                loss=e.get("icmp_loss_percent")
+                icmp=(number(rtt,2) if rtt is not None else "—")+"/"+(number(loss,1)+"%" if loss is not None else "—")
+                for line_ in record_field("ICMP",icmp,WIDTH):print(line_)
+            t=Table(headers,ideal,minimum,right=right,compact=True)
+            t.start()
         if check:
             r=ds["check"]
-            vals=[node,addr,status_cell(r["status"]),metric_cell(r.get("rtt_ms"),2)]
-            if has_ping:
-                vals.append(icmp)
-            t.row(vals)
+            t.row([status_cell(r["status"]),metric_cell(r.get("rtt_ms"),2)])
             continue
         up=ds.get("bidir") if kind=="bidir" else ds.get("upload")
         down=ds.get("bidir") if kind=="bidir" else ds.get("download")
@@ -1452,31 +1513,11 @@ def compact_report(rows,endpoints,a):
                 quality.append(localize("Потери ","Loss ")+ratio_pair(up,down,"udp_lost_percent",2,"%"))
             if any(r.get("udp_jitter_ms") is not None for r in ds.values() if r["status"]=="OK"):
                 quality.append(localize("Джиттер ","Jitter ")+ratio_pair(up,down,"udp_jitter_ms",2)+" "+localize("мс","ms"))
-        if not wide and first and has_ping:
-            quality.insert(0,"ICMP "+icmp)
-        # Keep direction pairs intact where possible; use a separate label line
-        # rather than splitting a number or a unit at the column boundary.
-        quality_width=t.widths[-1]
-        def quality_line(value):
-            if visible_width(value)<=quality_width or " " not in value:
-                return value
-            prefix,rest=value.split(" ",1)
-            if prefix=="TCP":
-                prefix,rest="TCP RTT",value[len("TCP RTT "):]
-            if visible_width(rest)<=quality_width:
-                return prefix+"\n"+rest
-            return value
-        detail="\n".join(map(quality_line,quality)) or "—"
-        if wide:
-            vals=[node,addr,label,u,d]+([icmp if first else ""] if has_ping else [])+[detail]
-        elif medium:
-            vals=[node,addr,label,u,d,detail]
-        else:
-            vals=[node,addr,label+"\n↑ "+u[0]+"\n↓ "+d[0]+" "+localize("Мбит/с","Mbps")+"\n"+detail]
-        if kind=="bidir" and up["status"]!="OK" and (wide or medium):
-            vals[-1]=(detail,PALETTE.get(up["status"],"90"))
-        t.row(vals)
-    t.finish()
+        detail="\n".join(quality) or "—"
+        if kind=="bidir" and up["status"]!="OK":
+            detail=(detail,PALETTE.get(up["status"],"90"))
+        t.row([label,u,d,detail])
+    if t:t.finish()
     if not check:
         short_note(localize("↕ одновременно; ↑↓ раздельно. Повторы и UDP: ↑/↓; — нет данных.",
                             "↕ simultaneous; ↑↓ separate. Retransmits and UDP: ↑/↓; — no data."),"90")
@@ -1749,7 +1790,7 @@ def main(argv):
     a = parse_args(argv)
     term_locale = (os.environ.get("LC_ALL") or os.environ.get("LC_MESSAGES") or os.environ.get("LANG") or "C").lower()
     LANGUAGE = ("ru" if term_locale.startswith("ru") else "en") if a.lang=="auto" else a.lang
-    WIDTH = min(112,max(25,shutil.get_terminal_size((80,24)).columns-1))
+    WIDTH = min(160,max(25,shutil.get_terminal_size((80,24)).columns-1))
     COLOR = not a.no_color and (a.color=="always" or (a.color=="auto" and sys.stdout.isatty() and "NO_COLOR" not in os.environ and os.environ.get("TERM")!="dumb"))
     net=None
     if (not argv or a.interactive) and not a.non_interactive and sys.stdout.isatty():
@@ -1810,6 +1851,8 @@ def main(argv):
         except OSError as e:
             print(f"Ошибка создания каталога: {e}",file=sys.stderr)
             return 2
+    if a.family in (0,6) and not a.source_ipv6 and net is None:
+        net=route_info()
     planned = plan_tasks(servers,a)
     title_banner()
     if a.verbose:
@@ -1855,6 +1898,15 @@ def main(argv):
         endpoint = cache[key]
         addr = endpoint["addresses"][0] if endpoint["addresses"] else None
         task["address"] = addr
+        if task["ip_family"]==6 and addr and not a.source_ipv6:
+            if "source_selected" not in endpoint:
+                endpoint["source_selected"]=True
+                alternate=choose_ipv6_source(addr,a.port,net)
+                if alternate:
+                    endpoint["source_bind"]=alternate
+                    endpoint["source_selection"]="alternate_target_verified"
+            if endpoint.get("source_bind"):
+                task["source_bind"]=endpoint["source_bind"]
         if not addr:
             return {**task,"status":endpoint["dns_status"],"attempts":0,"error":"Нет DNS-адреса данного семейства"}
         return test_task(task,a,attempt,out,
@@ -1870,7 +1922,7 @@ def main(argv):
             family = endpoint["ip_family"]
             if not a.verbose:
                 progress.draw(localize("Диагностика IP","IP diagnostics")+f" {i}/{len(endpoints)} · "+tr(endpoint["city"])+f" IPv{family}")
-            source=getattr(a,f"source_ipv{family}",None)
+            source=getattr(a,f"source_ipv{family}",None) or endpoint.get("source_bind")
             if source: endpoint["source_bind"]=source
             rtt,loss = (ping(addr,family,source) if source else ping(addr,family)) if addr and not a.no_ping else (None,None)
             endpoint.update(icmp_rtt_ms=rtt,icmp_loss_percent=loss)
