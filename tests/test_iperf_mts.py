@@ -31,6 +31,11 @@ def data(end):
     return json.dumps({"end":end})
 
 class TestMTS(unittest.TestCase):
+    def setUp(self):
+        mts.LANGUAGE="ru"
+        mts.COLOR=False
+        mts.WIDTH=79
+        mts.LIVE=False
     def test_shell_syntax(self):
         subprocess.run(["bash","-n",str(SCRIPT)],check=True)
     def test_pipe(self):
@@ -309,7 +314,12 @@ class TestMTS(unittest.TestCase):
             self.assertEqual(len(results),3)
             self.assertEqual(results[0]["upload_mbps"],"90.0")
             self.assertTrue((folder/"summary.json").exists())
-            self.assertIn("ИТОГОВАЯ СВОДКА",capture.getvalue())
+            self.assertIn("Адрес / DNS",capture.getvalue())
+            self.assertNotIn("ИТОГОВАЯ СВОДКА",capture.getvalue())
+            self.assertEqual(capture.getvalue().count("Адрес / DNS"),1)
+            self.assertEqual(capture.getvalue().count("TCP P4"),2)
+            self.assertEqual(results[0]["icmp_rtt_ms"],"2")
+            self.assertEqual(results[0]["icmp_loss_percent"],"0")
             self.assertNotIn("\033",capture.getvalue())
     def test_dns_failure(self):
         with contextlib.redirect_stdout(io.StringIO()), patch.object(mts.shutil,"which",return_value="/mock/iperf3"), patch.object(mts,"resolve",return_value=("NO_DNS",[])):
@@ -354,6 +364,124 @@ class TestMTS(unittest.TestCase):
             self.assertFalse(too_long,too_long)
             self.assertIn("Адрес / DNS",capture.getvalue())
             self.assertIn("100,0%",capture.getvalue())
+
+
+    def test_compact_pairs_and_duplex(self):
+        a=mts.parse_args(["--standard","-4"])
+        endpoint=dict(city="Москва",hostname="st.mtsws.net",ip_family=4,
+                      addresses=["192.0.2.1"],icmp_rtt_ms=1.5,icmp_loss_percent=0,
+                      geo_city="Example City",geo_country="ZZ",geo_asn=64500,
+                      geo_org="Example Network",geo_source="fixture.mmdb",asn_source="fixture.mmdb")
+        rows=[{**row("bidir"),"status":"OK","upload_mbps":101.2,"download_mbps":102.3,
+               "upload_retransmits":123456,"download_retransmits":234567},
+              {**row("upload"),"status":"OK","upload_mbps":103.4,"upload_retransmits":0},
+              {**row("download"),"status":"BUSY"}]
+        with contextlib.redirect_stdout(io.StringIO()) as capture, patch.object(mts,"WIDTH",112):
+            mts.compact_report(rows,[endpoint],a)
+        output=capture.getvalue()
+        self.assertEqual(output.count("Адрес / DNS"),1)
+        self.assertEqual(output.count("192.0.2.1"),1)
+        for value in ("TCP P4 ↕","TCP P4 ↑↓","101,2","102,3","103,4","Занят","AS64500","Example","1,50/0,0%","fixture.mmdb"):
+            self.assertIn(value,output)
+        self.assertEqual(len(mts.group_results(rows)),2)
+
+    def test_compact_failed_duplex_and_dns(self):
+        r={**row("bidir"),"status":"NO_DNS","address":None}
+        with contextlib.redirect_stdout(io.StringIO()) as capture:
+            mts.compact_report([r],[],mts.parse_args(["--quick","-4"]))
+        output=capture.getvalue()
+        self.assertIn("st.mtsws.net",output)
+        self.assertEqual(output.count("Нет DNS"),1)
+
+    def test_compact_udp_metrics(self):
+        rows=[{**row("upload","UDP"),"status":"OK","upload_mbps":100.0,"udp_rate":"100M",
+               "udp_lost_percent":0.0,"udp_jitter_ms":0.12},
+              {**row("download","UDP"),"status":"OK","download_mbps":99.2,"udp_rate":"100M",
+               "udp_lost_percent":0.8,"udp_jitter_ms":0.34}]
+        with contextlib.redirect_stdout(io.StringIO()) as capture, patch.object(mts,"WIDTH",112):
+            mts.compact_report(rows,[],mts.parse_args(["--full","-4","--no-ping"]))
+        output=capture.getvalue()
+        for value in ("UDP 100M","100,0","99,2","0,00%/0,80%","0,12/0,34"):
+            self.assertIn(value,output)
+        self.assertNotIn("ICMP",output)
+
+    def test_verbose_report(self):
+        end={"sum_sent":summary(100e6,10),"sum_received":summary(90e6),
+             "sum_sent_bidir_reverse":summary(90e6,12),"sum_received_bidir_reverse":summary(80e6)}
+        def proc(cmd,timeout):
+            return types.SimpleNamespace(stdout="iperf 3.test" if "--version" in cmd else data(end),stderr="",returncode=0)
+        with contextlib.redirect_stdout(io.StringIO()) as capture, patch.object(mts.shutil,"which",return_value="/mock/iperf3"), patch.object(mts,"resolve",return_value=("OK",["192.0.2.1"])), patch.object(mts,"ping",return_value=(2,0)), patch.object(mts,"output_of",side_effect=proc):
+            self.assertEqual(mts.main(["--quick","--verbose","-4","--lang","ru"]),0)
+        for value in ("ИЗМЕРЕНИЯ","СЕТЕВАЯ ДОСТУПНОСТЬ","ИТОГОВАЯ СВОДКА","Адрес / DNS"):
+            self.assertIn(value,capture.getvalue())
+
+    def test_compact_progress_single_line(self):
+        with patch.object(mts,"LIVE",True),patch.object(mts,"WIDTH",60),contextlib.redirect_stdout(io.StringIO()) as capture:
+            progress=mts.CompactProgress(3)
+            progress.update(row(),1,"Тест 1",{"sum":summary(100e6)})
+            progress.update(row(),2,"Ожидание 15 с")
+            progress.done(row(),2)
+            progress.finish()
+        output=capture.getvalue()
+        self.assertIn("1/3",output)
+        self.assertIn("2/3",output)
+        self.assertIn("Ожидание",output)
+        self.assertNotIn("\n",output)
+        self.assertTrue(output.endswith("\r"))
+
+    def test_geo_local_cache_and_privacy(self):
+        a=mts.parse_args([])
+        def scalar(tool,path,address,*keys):
+            return {("country","iso_code"):"ZZ",("city","names","ru"):"Example City",
+                    ("autonomous_system_number",):64500,
+                    ("autonomous_system_organization",):"Example Network"}.get(keys)
+        with patch.object(mts,"geo_db_path",side_effect=lambda explicit,kind:Path(kind+".mmdb")),patch.object(mts.shutil,"which",return_value="/mock/mmdblookup"),patch.object(mts,"geo_scalar",side_effect=scalar) as lookup,patch.object(mts,"output_of") as remote:
+            geo=mts.GeoLookup(a)
+            self.assertEqual(geo.get("192.0.2.1"),{})
+            self.assertEqual(geo.get("2001:db8::1"),{})
+            self.assertEqual(geo.get("8.8.8.8")["geo_asn"],64500)
+            self.assertEqual(geo.get("8.8.8.8")["geo_city"],"Example City")
+            self.assertEqual(lookup.call_count,4)
+            remote.assert_not_called()
+
+    def test_geo_online_opt_in_matching_response(self):
+        response=dict(ip="8.8.8.8",country_code="ZZ",city="Example City",asn="AS64500",org="Example Network")
+        with patch.object(mts,"geo_db_path",return_value=None),patch.object(mts.shutil,"which",return_value="/mock/curl"),patch.object(mts,"output_of",return_value=types.SimpleNamespace(stdout=json.dumps(response),returncode=0)) as proc:
+            self.assertEqual(mts.GeoLookup(mts.parse_args([])).get("8.8.8.8"),{})
+            proc.assert_not_called()
+            geo=mts.GeoLookup(mts.parse_args(["--geo-online"]))
+            self.assertEqual(geo.get("8.8.8.8")["asn_source"],"ipapi.co")
+            self.assertEqual(geo.get("8.8.8.8")["geo_asn"],64500)
+            proc.assert_called_once()
+            self.assertEqual(proc.call_args.args[0][-1],"https://ipapi.co/8.8.8.8/json/")
+            bad=mts.GeoLookup(mts.parse_args(["--geo-online"]))
+            self.assertEqual(bad.get("1.1.1.1"),{})
+            self.assertTrue(bad.online_failed)
+
+    def test_geo_scalar_and_validation(self):
+        with patch.object(mts,"output_of",return_value=types.SimpleNamespace(stdout='  64500 <uint32>\n',returncode=0)):
+            self.assertEqual(mts.geo_scalar("mmdblookup",Path("ASN.mmdb"),"8.8.8.8","autonomous_system_number"),64500)
+        with patch.object(mts,"output_of",return_value=types.SimpleNamespace(stdout='  "Example City" <utf8_string>\n',returncode=0)):
+            self.assertEqual(mts.geo_scalar("mmdblookup",Path("City.mmdb"),"8.8.8.8","city","names","en"),"Example City")
+        self.assertIsNone(mts.geo_asn("AS0"))
+        self.assertIsNone(mts.geo_asn("AS4294967296"))
+        self.assertIsNone(mts.geo_country("unknown"))
+        self.assertIsNone(mts.geo_text("=1+1"))
+        self.assertNotIn("\x1b",mts.geo_text("City\x1b[31m"))
+
+    def test_geo_export(self):
+        rows=[{**row(),"status":"OK"}]
+        endpoints=[{**row(),"icmp_loss_percent":0,"icmp_rtt_ms":1.5,
+                    "geo_country":"ZZ","geo_city":"Example City","geo_asn":64500,
+                    "geo_org":"Example Network","geo_source":"City.mmdb","asn_source":"ASN.mmdb"}]
+        mts.enrich_rows(rows,endpoints)
+        with tempfile.TemporaryDirectory() as d:
+            mts.save(Path(d),rows,endpoints,1,mts.parse_args([]))
+            with (Path(d)/"summary.csv").open() as f:
+                exported=next(csv.DictReader(f))
+            self.assertEqual(exported["geo_asn"],"64500")
+            self.assertEqual(exported["icmp_rtt_ms"],"1.5")
+            self.assertEqual(json.loads((Path(d)/"summary.json").read_text())["results"][0]["geo_source"],"City.mmdb")
 
 if __name__=="__main__":
     unittest.main()

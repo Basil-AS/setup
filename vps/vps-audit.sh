@@ -14,6 +14,7 @@ while [ "$#" -gt 0 ]; do
  --interactive) interactive=yes;; --non-interactive) interactive=no;;
  --services=basic|--services=popular|--services=all|--services=none) services_level=${x#*=};;
  --color=auto|--color=always|--color=never) color_choice=${x#*=};;
+ --color) [ "$#" -gt 0 ] || exit 2; color_choice=$1; shift; case "$color_choice" in auto|always|never) :;; *) exit 2;; esac;;
  --json) json=-;; --json=*) json=$(printf %s "$x" | cut -d= -f2-);;
  --ipv4) family_filter=4;; --ipv6) family_filter=6;;
  --lang=ru|--ru) lang=ru;; --lang=en|--en) lang=en;; --lang=auto) lang=auto;;
@@ -24,7 +25,7 @@ while [ "$#" -gt 0 ]; do
  --browser) browser=1;; --browser-dir=*) browser_dir=$(printf %s "$x" | cut -d= -f2-); browser=1;;
  --iperf=*) iperf_target=$(printf %s "$x" | cut -d= -f2-);;
  --no-color) no_color=1; color_choice=never;;
- --verbose) verbose=1;;
+ --verbose|-v) verbose=1;;
  --no-live) no_live=1;;
  --version) printf '%s\n' "$VERSION"; exit 0;;
  --lang) [ "$#" -gt 0 ] || exit 2; lang=$1; shift; case "$lang" in auto|ru|en) :;; *) exit 2;; esac;;
@@ -378,7 +379,7 @@ ui_progress(){
  [ -t 1 ] && [ "$no_live" = 0 ] && [ "${TERM:-}" != dumb ] || return 0
  local value
  value=$(ui_clean "$1"); ui_chunk "$value" "$UI_COLS"
- printf '\r%s%s%s' "$DM" "$CHUNK" "$R"
+ printf '\r%s%s%s' "$CY" "$CHUNK" "$R"
  ui_live_active=1
 }
 ui_clear(){
@@ -565,13 +566,18 @@ if [ "$mode" = max ]; then
  fio_size=256M; fio_seconds=10; fio_min_kib=450000; bench_seconds=8; crypto_seconds=4; dl_bytes=100000000; up_mib=20
 fi
 ui_banner
-ui_heading "$(say 'ПОДГОТОВКА' 'SETUP')"
-ui_kv
 case "$mode" in quick) profile_color=$GN;; standard) profile_color=$CN;; full) profile_color=$MG;; max) profile_color=$YL;; esac
-ui_cells "$(say 'Режим' 'Profile')" "" "$(profile_name)" "$profile_color"
-row IP "IPv${family_filter:-4 + IPv6}"
-row "$(say 'Сервисы' 'Services')" "$(services_name)"
-row "$(say 'Время UTC' 'UTC time')" "$(date -u '+%F %T UTC')"
+if [ "$verbose" = 1 ]; then
+ ui_heading "$(say 'ПОДГОТОВКА' 'SETUP')"
+ ui_kv
+ ui_cells "$(say 'Режим' 'Profile')" "" "$(profile_name)" "$profile_color"
+ row IP "IPv${family_filter:-4 + IPv6}"
+ row "$(say 'Сервисы' 'Services')" "$(services_name)"
+ row "$(say 'Время UTC' 'UTC time')" "$(date -u '+%F %T UTC')"
+else
+ ui_note "$(profile_name) · IPv${family_filter:-4 + IPv6} · $(say 'Сервисы' 'Services'): $(services_name)" "$profile_color"
+ ui_note "$(date -u '+%F %T UTC')" "$DM"
+fi
 headr 01 'HARDWARE / HYPERVISOR'
 os=$(sed -n 's/^PRETTY_NAME=//p' /etc/os-release 2>/dev/null | tr -d '"' | head -1)
 cpu=$(sed -n 's/^model name[[:space:]]*:[[:space:]]*//p' /proc/cpuinfo | head -1)
@@ -1055,7 +1061,9 @@ if [ "$services_level" != none ] && has curl; then
  svc_idx=0
  for svc in $catalog; do
   svc_idx=$((svc_idx+1))
-  ui_progress "$svc_idx/$total_services · $(region_label "$svc")"
+  filled=$(((svc_idx-1)*8/total_services))
+  bar="$(ui_repeat █ "$filled")$(ui_repeat ░ "$((8-filled))")"
+  ui_progress "$bar $svc_idx/$total_services · $(((svc_idx-1)*100/total_services))% · $(region_label "$svc")"
   r4='—';r6='—'
   region_dir=$(mktemp -d) || region_dir=
   if [ -n "$region_dir" ]; then
@@ -1196,9 +1204,13 @@ ip6_status=$(awk -F '\t' '$1=="ipv6"{v=$2} END{print v}' "$tmp")
 fw6=$(sys net.ipv6.conf.all.forwarding)
 checks_count=$(awk -F '\t' '$1=="service_region"{n++} END{print n+0}' "$tmp")
 unknown_services=$(awk -F '\t' '$1=="service_region" && $2 ~ /[|]unknown[|]/{n++} END{print n+0}' "$tmp")
-row 'Региональные проверки' "$((checks_count-unknown_services))/$checks_count $(say 'стран определено' 'countries identified')"
-row 'Время выполнения' "$((SECONDS-started_seconds)) $(say 'с' 's')"
-ui_close
+if [ "$verbose" = 1 ]; then
+ row 'Региональные проверки' "$((checks_count-unknown_services))/$checks_count $(say 'стран определено' 'countries identified')"
+ row 'Время выполнения' "$((SECONDS-started_seconds)) $(say 'с' 's')"
+ ui_close
+else
+ ui_note "$((checks_count-unknown_services))/$checks_count $(say 'стран определено' 'countries identified') · $((SECONDS-started_seconds)) $(say 'с' 's')" "$CN"
+fi
 if [ "$awg_status" = 'not detected' ]; then
  ui_note "$(say 'AmneziaWG: модуль не обнаружен; это не доказывает несовместимость ядра.' 'AmneziaWG: module not detected; kernel compatibility is not established.')" "$YL"
 fi

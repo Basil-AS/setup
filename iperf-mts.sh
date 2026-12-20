@@ -30,7 +30,7 @@ import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 
-VERSION = "2.3.1"
+VERSION = "2.3.0"
 LANGUAGE = "ru"
 PROFILES = {"quick":"Быстрый", "standard":"Обычный", "full":"Полный", "max":"Максимальный"}
 PROFILE_COLORS = {"quick":"32","standard":"36","full":"35","max":"33"}
@@ -62,7 +62,8 @@ FIELDS = ["city", "hostname", "ip_family", "address", "protocol", "mode", "strea
           "status", "attempts", "udp_rate", "upload_mbps", "download_mbps", "upload_retransmits",
           "download_retransmits", "upload_sender_mbps", "download_sender_mbps", "upload_bytes", "download_bytes", "udp_lost_percent",
           "udp_jitter_ms", "rtt_ms", "local_cpu_percent", "remote_cpu_percent",
-          "test_seconds", "error"]
+          "test_seconds", "error", "icmp_rtt_ms", "icmp_loss_percent",
+          "geo_country", "geo_city", "geo_asn", "geo_org", "geo_source", "asn_source"]
 COLOR = False
 WIDTH = 79
 LIVE = False
@@ -114,7 +115,12 @@ UI_EN={
  "Все регионы":"All regions","Выбрать вручную":"Choose manually",
  "Только отдача":"Upload only","Только приём":"Download only",
  "Только дуплекс":"Duplex only","Доступность без нагрузки":"Connectivity without load",
- "Свои параметры":"Custom settings"
+ "Свои параметры":"Custom settings",
+ "Узел / IP":"Node / IP","ICMP, мс / %":"ICMP ms / %",
+ "Качество":"Quality","Результат":"Result","↑/↓ Мбит/с":"↑/↓ Mbps",
+ "TCP-порт":"TCP port","Проверка":"Check","Замер":"Test",
+ "Диагностика IP":"IP diagnostics","Нет отв.":"No reply",
+ "DNS таймаут":"DNS timeout","Порт, мс":"Port ms"
 }
 UI_EN_PARTS=[
  ("Санкт-Петербург","Saint Petersburg"),("Петропавловск-Камчатский","Petropavlovsk-Kamchatsky"),
@@ -151,7 +157,14 @@ def pad(value, width, align="left"):
 
 def compact_city(name, width):
     aliases = {"Петропавловск-Камчатский":"П.-Камчатский","Санкт-Петербург":"С.-Петербург", "Южно-Сахалинск":"Ю.-Сахалинск"}
-    return aliases.get(name,name) if visible_width(name)>width else name
+    if visible_width(name)<=width:
+        return name
+    compact=aliases.get(name,name)
+    if visible_width(compact)>width:
+        compact={"Санкт-Петербург":"С.-Пб","Петропавловск-Камчатский":"П.-Камч.",
+                 "Южно-Сахалинск":"Ю.-Сах.", "Saint Petersburg":"St Petersburg",
+                 "Petropavlovsk-Kamchatsky":"P.-Kamch.", "Yuzhno-Sakhalinsk":"Y.-Sakhalinsk"}.get(name,compact)
+    return compact
 
 def wrap_cell(value, width):
     """Wrap without dropping long addresses or status text."""
@@ -184,19 +197,20 @@ def status_text(status):
 
 class Table:
     """Fixed columns with terminal-width-aware wrapping; ANSI applied after padding."""
-    def __init__(self, headers, ideal, minimum, right=(), width=None):
+    def __init__(self, headers, ideal, minimum, right=(), width=None, compact=False):
         self.headers = [tr(x) for x in headers]
         headers = self.headers
         self.widths = list(ideal)
         self.right = set(right)
         self.limit = WIDTH if width is None else width
-        self.separator = " │ "
-        sep_width = visible_width(self.separator)*(len(headers)-1)+4
+        self.compact=compact
+        self.separator = "  " if compact else " │ "
+        sep_width = visible_width(self.separator)*(len(headers)-1)+(0 if compact else 4)
         self.vertical = sum(minimum)+sep_width > self.limit
         while not self.vertical and sum(self.widths)+sep_width > self.limit:
             pos = max(range(len(headers)), key=lambda i:self.widths[i]-minimum[i])
             self.widths[pos] -= 1
-        if not self.vertical:
+        if not self.vertical and not compact:
             extra = self.limit - sum(self.widths)-sep_width
             flexible = max(range(len(headers)),key=lambda i:ideal[i])
             self.widths[flexible] += extra
@@ -204,7 +218,11 @@ class Table:
 
     def rule(self, left="├", middle="┼", right="┤"):
         if not self.vertical:
-            print(paint(left+middle.join("─"*(w+2) for w in self.widths)+right, "90"), flush=True)
+            if self.compact:
+                if left=="├":
+                    line(self.total)
+            else:
+                print(paint(left+middle.join("─"*(w+2) for w in self.widths)+right, "90"), flush=True)
 
     def start(self):
         if not self.vertical:
@@ -237,7 +255,8 @@ class Table:
             for j,(parts,w,(_,color)) in enumerate(zip(chunks,self.widths,values)):
                 value = pad(parts[idx] if idx<len(parts) else "", w, "right" if j in self.right else "left")
                 fields.append(paint(value,color) if color else value)
-            result.append(paint("│ ", "90")+paint(self.separator, "90").join(fields)+paint(" │", "90"))
+            joined=paint(self.separator,"90").join(fields)
+            result.append(joined if self.compact else paint("│ ","90")+joined+paint(" │","90"))
         return result
 
     def row(self, cells):
@@ -280,6 +299,8 @@ def human_bytes(value):
 
 def duration(seconds):
     sec = max(0, round(seconds))
+    if LANGUAGE=="en":
+        return f"{sec//60} min {sec%60:02d} s" if sec >= 60 else f"{sec} s"
     return f"{sec//60} мин {sec%60:02d} с" if sec >= 60 else f"{sec} с"
 
 def bounded(low, high):
@@ -335,7 +356,7 @@ def parse_args(argv):
     ]:
         profiles.add_argument(flag, dest="profile", action="store_const", const=profile, help=help_text)
     p.set_defaults(profile="standard")
-    p.add_argument("--lang", choices=("auto","ru","en"), default="ru", help="язык / language: ru (default), en, auto")
+    p.add_argument("--lang", choices=("auto","ru","en"), default="ru", help="interface language: ru (default), en, auto")
     p.add_argument("--interactive", action="store_true", help="открыть меню")
     p.add_argument("--non-interactive", action="store_true", help="без меню, даже без других параметров")
     p.add_argument("--udp", action="store_true", help="добавить UDP (один поток; при --bidir отдельно отдача/приём)")
@@ -352,6 +373,10 @@ def parse_args(argv):
     zero.add_argument("--no-zero-copy", dest="zero_copy", action="store_false", help="не использовать TCP zero-copy")
     p.set_defaults(zero_copy=None)
     p.add_argument("--omit", type=bounded(0, 30), default=0, metavar="СЕК", help="разогрев TCP перед измерением")
+    p.add_argument("--verbose", "-v", action="store_true", help="подробные таблицы, статистика и причины ошибок")
+    p.add_argument("--geo-online", action="store_true", help="разрешить HTTPS-запросы к ipapi.co для недостающих геоданных IP узлов")
+    p.add_argument("--geo-city-db", metavar="MMDB", help="путь к локальной базе GeoIP City")
+    p.add_argument("--geo-asn-db", metavar="MMDB", help="путь к локальной базе GeoIP ASN")
     p.add_argument("--no-live", action="store_true", help="без текущей скорости в терминале")
     p.add_argument("--out", metavar="КАТАЛОГ", help="сохранить CSV, JSON и журналы в отдельный каталог запуска")
     color_flags=p.add_mutually_exclusive_group()
@@ -925,7 +950,8 @@ def interpret(stdout, stderr, rc, task):
             row[direction+"_mbps"] = speed(r)
             row[direction+"_sender_mbps"] = speed(s)
             row[direction+"_bytes"] = metric(r, "bytes")
-            row[direction+"_retransmits"] = metric(s, "retransmits")
+            retrans=metric(s,"retransmits")
+            row[direction+"_retransmits"] = retrans if isinstance(retrans,int) and not isinstance(retrans,bool) else None
     else:
         # Старые версии показывают только end.sum; не выдаём sender-only за receiver.
         # Legacy sum may combine sender bitrate with receiver loss. Only use it
@@ -1158,11 +1184,11 @@ def run_queue(tasks, a, runner, rows, clock=time.monotonic, sleep=time.sleep, on
             if index is None:
                 wait = max(0.1,min(ready[t["code"]] for t,_ in queue)-now)
                 next_task=min(queue,key=lambda item:ready[item[0]["code"]])[0]
-                progress.update(next_task,done+1,"Жд "+str(math.ceil(wait))+"с")
+                progress.update(next_task,done+1,localize("Ожидание ","Wait ")+str(math.ceil(wait))+localize(" с"," s"))
                 sleep(min(wait,1.0) if progress.live else wait)
                 continue
             task, attempt = queue.pop(index)
-            progress.update(task,done+1,"Тест "+str(attempt))
+            progress.update(task,done+1,localize("Тест ","Test ")+str(attempt))
             row = runner(task,attempt)
             row.setdefault("attempts",attempt)
             if row["status"]=="BUSY":
@@ -1182,6 +1208,333 @@ def run_queue(tasks, a, runner, rows, clock=time.monotonic, sleep=time.sleep, on
                 on_result(rows)
     finally:
         progress.finish()
+
+def geo_db_path(explicit,kind):
+    if explicit:
+        return Path(explicit).expanduser() if Path(explicit).expanduser().is_file() else None
+    for root in ("/usr/share/GeoIP","/var/lib/GeoIP","/usr/local/share/GeoIP"):
+        for stem in ("GeoLite2","GeoIP2","DBIP"):
+            path=Path(root)/f"{stem}-{kind}.mmdb"
+            if path.is_file():
+                return path
+    return None
+
+def geo_scalar(tool,path,address,*keys):
+    """mmdblookup prints typed scalars, not JSON maps."""
+    if not tool or not path:
+        return None
+    try:
+        proc=output_of([tool,"--file",str(path),"--ip",address,*keys],2)
+        if proc.returncode:
+            return None
+        match=re.fullmatch(r'\s*("(?:[^"\\]|\\.)*"|[0-9]+)\s+<(?:utf8_string|uint16|uint32|uint64)>\s*',proc.stdout)
+        return json.loads(match[1]) if match else None
+    except (OSError,ValueError,TypeError,subprocess.TimeoutExpired):
+        return None
+
+def geo_text(value,limit=96):
+    if not isinstance(value,str):
+        return None
+    cleaned=" ".join(terminal_text(value).split())[:limit]
+    return cleaned if cleaned and cleaned[0] not in "=+-@" else None
+
+def geo_asn(value):
+    match=re.fullmatch(r"(?:AS)?([0-9]{1,10})",str(value or ""),re.I)
+    return int(match[1]) if match and 0<int(match[1])<=4294967295 else None
+
+def geo_country(value):
+    return value.upper() if isinstance(value,str) and re.fullmatch(r"[A-Za-z]{2}",value) else None
+
+class GeoLookup:
+    """Cache per destination; no third-party traffic unless explicitly enabled."""
+    def __init__(self,a):
+        self.city=geo_db_path(a.geo_city_db,"City")
+        self.asn=geo_db_path(a.geo_asn_db,"ASN")
+        self.tool=shutil.which("mmdblookup") if self.city or self.asn else None
+        self.online=a.geo_online
+        self.curl=shutil.which("curl") if self.online else None
+        self.cache={}
+        self.online_failed=False
+    def get(self,address):
+        if not address:
+            return {}
+        try:
+            ip=ipaddress.ip_address(address)
+            if not ip.is_global or ip.is_multicast:
+                return {}
+        except ValueError:
+            return {}
+        address=str(ip)
+        if address in self.cache:
+            return dict(self.cache[address])
+        result={}
+        if self.tool and self.city:
+            country=geo_country(geo_scalar(self.tool,self.city,address,"country","iso_code"))
+            city=geo_text(geo_scalar(self.tool,self.city,address,"city","names","ru" if LANGUAGE=="ru" else "en"))
+            if not city and LANGUAGE=="ru":
+                city=geo_text(geo_scalar(self.tool,self.city,address,"city","names","en"))
+            if country or city:
+                result.update(geo_country=country,geo_city=city,geo_source=self.city.name)
+        if self.tool and self.asn:
+            asn=geo_asn(geo_scalar(self.tool,self.asn,address,"autonomous_system_number"))
+            org=geo_text(geo_scalar(self.tool,self.asn,address,"autonomous_system_organization"))
+            if asn or org:
+                result.update(geo_asn=asn,geo_org=org,asn_source=self.asn.name)
+        if self.curl and not self.online_failed and not all(result.get(k) for k in ("geo_country","geo_city","geo_asn")):
+            try:
+                proc=output_of([self.curl,"--disable","--silent","--fail","--proto","=https",
+                    "--connect-timeout","2","--max-time","4","--max-filesize","65536",
+                    "https://ipapi.co/"+address+"/json/"],5)
+                data=json.loads(proc.stdout) if proc.returncode==0 and len(proc.stdout)<=65536 else {}
+                if not isinstance(data,dict) or data.get("error") or ipaddress.ip_address(data.get("ip",""))!=ip:
+                    self.online_failed=True
+                else:
+                    country=geo_country(data.get("country_code"))
+                    city=geo_text(data.get("city"))
+                    asn=geo_asn(data.get("asn"))
+                    org=geo_text(data.get("org"))
+                    if not result.get("geo_country") and not result.get("geo_city") and (country or city):
+                        result.update(geo_country=country,geo_city=city,geo_source="ipapi.co")
+                    if not result.get("geo_asn") and not result.get("geo_org") and (asn or org):
+                        result.update(geo_asn=asn,geo_org=org,asn_source="ipapi.co")
+            except (OSError,ValueError,TypeError,subprocess.TimeoutExpired):
+                self.online_failed=True
+        self.cache[address]=result
+        return dict(result)
+
+def localize(ru,en):
+    return en if LANGUAGE=="en" else ru
+
+def endpoint_key(row):
+    return row.get("hostname"),row.get("ip_family")
+
+def endpoint_address(endpoint):
+    addresses=endpoint.get("addresses") or []
+    return addresses[0] if addresses else endpoint.get("hostname","—")
+
+def geo_label(endpoint):
+    location=", ".join(str(endpoint[k]) for k in ("geo_city","geo_country") if endpoint.get(k))
+    asn="AS"+str(endpoint["geo_asn"]) if endpoint.get("geo_asn") else ""
+    return " · ".join(x for x in (location,asn,endpoint.get("geo_org")) if x)
+
+def retrans_cell(row,direction):
+    val=row.get(direction+"_retransmits")
+    # iPerf3 reports sender-side counters. Missing or invalid is not zero.
+    return str(val) if isinstance(val,int) and not isinstance(val,bool) and val>=0 else "—"
+
+def speed_cell(row,direction):
+    if not row:
+        return ("—","90")
+    if row["status"]!="OK":
+        return status_cell(row["status"])
+    return metric_cell(row.get(direction+"_mbps"),1,"32" if direction=="upload" else "36")
+
+def ratio_pair(up,down,field,digits=1,suffix=""):
+    def value(r):
+        if not r or r.get("status")!="OK" or r.get(field) is None:
+            return "—"
+        return number(r[field],digits)+suffix
+    return value(up)+"/"+value(down)
+
+def group_results(rows):
+    """A duplex is distinct from simplex; only pair matching separate directions."""
+    groups=defaultdict(dict)
+    for r in rows:
+        mode=r["mode"]
+        key=(endpoint_key(r),r["protocol"],r["streams"],r.get("udp_rate"),"bidir" if mode=="bidir" else "check" if mode=="check" else "simplex")
+        groups[key][mode]=r
+    positions={entry[2]:i for i,entry in enumerate(SERVERS)}
+    return sorted(groups.items(),key=lambda item:(positions.get(item[0][0][0],999),item[0][0][1],
+                  item[0][1]!="TCP",item[0][2],item[0][3] or "",item[0][4]!="bidir"))
+
+def compact_report(rows,endpoints,a):
+    lookup={endpoint_key(e):e for e in endpoints}
+    grouped=group_results(rows)
+    check=a.precheck
+    has_ping=not a.no_ping
+    geo_used=any(geo_label(e) for e in endpoints)
+    # Merge fields when columns cannot fit. Never remove addresses or actual metrics.
+    wide=WIDTH>=100
+    medium=WIDTH>=73
+    if check:
+        headers=["Узел / IP","Адрес / DNS","TCP-порт","Порт, мс"]+(["ICMP, мс / %"] if has_ping else [])
+        ideal=[24,39,14,12]+([18] if has_ping else [])
+        minimum=[12,13,7,7]+([11] if has_ping else [])
+    elif wide:
+        headers=["Узел / IP","Адрес / DNS","Тест","↑ Мбит/с","↓ Мбит/с"]+(["ICMP, мс / %"] if has_ping else [])+["Качество"]
+        ideal=[19,28,12,10,10]+([16] if has_ping else [])+[22]
+        minimum=[12,13,9,8,8]+([11] if has_ping else [])+[14]
+    elif medium:
+        headers=["Узел / IP","Адрес / DNS","Тест","↑ Мбит/с","↓ Мбит/с","Качество"]
+        ideal=[15,25,11,9,9,24]; minimum=[10,13,9,8,8,14]
+    else:
+        headers=["Узел / IP","Адрес / DNS","Результат"]
+        ideal=[17,22,40]; minimum=[10,12,17]
+    t=Table(headers,ideal,minimum,right=(3,4) if not check and medium else (),compact=True)
+    t.start()
+    seen=set()
+    for (key,proto,n,target,kind),ds in grouped:
+        first=key not in seen
+        seen.add(key)
+        sample=next(iter(ds.values()))
+        e=lookup.get(key,{**sample,"addresses":[sample["address"]] if sample.get("address") else []})
+        city=compact_city(tr(sample["city"]),t.widths[0]) if not t.vertical else tr(sample["city"])
+        family=f"IPv{sample['ip_family']}"
+        node=(city+" "+family if visible_width(city+" "+family)<=t.widths[0] else city+"\n"+family) if first else ""
+        addr=endpoint_address(e) if first else ""
+        geo=geo_label(e)
+        if geo and first:
+            addr+="\n"+geo
+        icmp="—"
+        if first and has_ping:
+            rtt=e.get("icmp_rtt_ms")
+            loss=e.get("icmp_loss_percent")
+            icmp=(number(rtt,2) if rtt is not None else "—")+"/"+(number(loss,1)+"%" if loss is not None else "—")
+        if check:
+            r=ds["check"]
+            vals=[node,addr,status_cell(r["status"]),metric_cell(r.get("rtt_ms"),2)]
+            if has_ping:
+                vals.append(icmp)
+            t.row(vals)
+            continue
+        up=ds.get("bidir") if kind=="bidir" else ds.get("upload")
+        down=ds.get("bidir") if kind=="bidir" else ds.get("download")
+        if proto=="TCP":
+            arrows="↕" if kind=="bidir" else "↑↓" if up and down else "↑" if up else "↓"
+            label=f"TCP P{n} {arrows}"
+        else:
+            label="UDP "+task_label(sample).split(" ")[1]
+        if kind=="bidir" and up["status"]!="OK":
+            # One status for a duplex failure, not two identical errors.
+            u,d=("—","90"),("—","90")
+        else:
+            u,d=speed_cell(up,"upload"),speed_cell(down,"download")
+        quality=[]
+        if kind=="bidir" and up["status"]!="OK":
+            quality.append(status_cell(up["status"])[0])
+        if proto=="TCP":
+            if any(r and r.get("status")=="OK" and r.get(direction+"_retransmits") is not None for r,direction in ((up,"upload"),(down,"download"))):
+                quality.append(localize("Повт. ","Retx ")+(retrans_cell(up,"upload") if up and up["status"]=="OK" else "—")+"/"+(retrans_cell(down,"download") if down and down["status"]=="OK" else "—"))
+            tcp_rtts=[r["rtt_ms"] for r in ds.values() if r.get("status")=="OK" and r.get("rtt_ms") is not None]
+            if tcp_rtts:
+                quality.append("TCP RTT "+number(statistics.mean(tcp_rtts),2)+" "+localize("мс","ms"))
+        else:
+            if any(r.get("udp_lost_percent") is not None for r in ds.values() if r["status"]=="OK"):
+                quality.append(localize("Потери ","Loss ")+ratio_pair(up,down,"udp_lost_percent",2,"%"))
+            if any(r.get("udp_jitter_ms") is not None for r in ds.values() if r["status"]=="OK"):
+                quality.append(localize("Джиттер ","Jitter ")+ratio_pair(up,down,"udp_jitter_ms",2)+" "+localize("мс","ms"))
+        if not wide and first and has_ping:
+            quality.insert(0,"ICMP "+icmp)
+        # Keep direction pairs intact where possible; use a separate label line
+        # rather than splitting a number or a unit at the column boundary.
+        quality_width=t.widths[-1]
+        def quality_line(value):
+            if visible_width(value)<=quality_width or " " not in value:
+                return value
+            prefix,rest=value.split(" ",1)
+            if prefix=="TCP":
+                prefix,rest="TCP RTT",value[len("TCP RTT "):]
+            if visible_width(rest)<=quality_width:
+                return prefix+"\n"+rest
+            return value
+        detail="\n".join(map(quality_line,quality)) or "—"
+        if wide:
+            vals=[node,addr,label,u,d]+([icmp if first else ""] if has_ping else [])+[detail]
+        elif medium:
+            vals=[node,addr,label,u,d,detail]
+        else:
+            vals=[node,addr,label+"\n↑ "+u[0]+"\n↓ "+d[0]+" "+localize("Мбит/с","Mbps")+"\n"+detail]
+        if kind=="bidir" and up["status"]!="OK" and (wide or medium):
+            vals[-1]=(detail,PALETTE.get(up["status"],"90"))
+        t.row(vals)
+    t.finish()
+    if not check:
+        short_note(localize("↕ одновременно; ↑↓ раздельно. Повторы и UDP: ↑/↓; — нет данных.",
+                            "↕ simultaneous; ↑↓ separate. Retransmits and UDP: ↑/↓; — no data."),"90")
+    if has_ping:
+        short_note(localize("ICMP: RTT в мс / потери %. Нет ответа ICMP ≠ нет iPerf3.",
+                            "ICMP: RTT in ms / loss %. No ICMP reply ≠ no iPerf3."),"90")
+    if geo_used:
+        sources=sorted({e[k] for e in endpoints for k in ("geo_source","asn_source") if e.get(k)})
+        short_note(localize("Город узла — каталог; геолокация IP/ASN — ","Node city = catalog; IP geolocation/ASN = ")+", ".join(sources)+localize(". Не подтверждает физический PoP.", ". Not proof of physical PoP."),"90")
+
+class CompactProgress:
+    def __init__(self,total):
+        self.total=total
+        self.live=LIVE
+        self.active=False
+        self.started=time.monotonic()
+    def clear(self):
+        if self.active:
+            print("\r"+" "*WIDTH+"\r",end="",flush=True)
+            self.active=False
+    def draw(self,text):
+        if not self.live:
+            return
+        self.clear()
+        text=wrap_cell(terminal_text(text),WIDTH)[0]
+        print("\r"+paint(text,"1;36"),end="",flush=True)
+        self.active=True
+    def update(self,task,index,status,data=None):
+        if not self.live:
+            return
+        fraction=(index-1)/max(1,self.total)
+        bar="█"*int(fraction*8)+"░"*(8-int(fraction*8))
+        prefix=f"{bar} {index}/{self.total} · {int(fraction*100)}% · "
+        text=prefix+tr(status)+" · "+compact_city(tr(task["city"]),14)+f" IPv{task['ip_family']} "+task_label(task)
+        if data:
+            mode=task["mode"]
+            for direction,arrow in (("upload","↑"),("download","↓")):
+                if mode in (direction,"bidir"):
+                    key="sum_bidir_reverse" if mode=="bidir" and direction=="download" else "sum"
+                    measured=speed(data.get(key))
+                    if measured is not None:
+                        text+=f" {arrow}{number(measured,1)}"
+        if index>1:
+            eta=(time.monotonic()-self.started)/(index-1)*(self.total-index+1)
+            text+=f" · ~{duration(eta)}"
+        self.draw(text)
+    def done(self,row,index):
+        self.clear()
+    def finish(self):
+        self.clear()
+
+def compact_settings(a,servers,planned):
+    region=tr(servers[0][1]) if len(servers)==1 else f"{len(servers)} "+localize("узлов","nodes")
+    profile=tr("Доступность" if a.precheck else PROFILES[a.profile])
+    text=f"{region} · {family_label(a.family)} · {profile}"
+    if a.port!=3333:
+        text+=f" · :{a.port}"
+    if a.mode and not a.precheck:
+        text+=" · "+tr({"upload":"Отдача","download":"Приём","bidir":"Дуплекс"}[a.mode])
+    if not a.precheck:
+        text+=f" · {a.time} "+localize("с","s")+f"/P{a.parallel} · {len(planned)} "+localize("зам.","tests")+f" · ~{duration(sum(task_seconds(t,a) for t in planned))}"
+        if any(t["protocol"]=="UDP" for t in planned):
+            text+=" · UDP "+a.udp_rate
+        if a.zero_copy:
+            text+=" · Z"
+        if a.omit:
+            text+=f" · omit {a.omit}s"
+    short_note(text,"1;36")
+
+def compact_summary(rows,elapsed,a):
+    counts=Counter(r["status"] for r in rows)
+    good=[r for r in rows if r["status"]=="OK"]
+    parts=[("✓" if len(good)==len(rows) else "!")+f" {len(good)}/{len(rows)}",duration(elapsed)]
+    if not a.precheck:
+        total=sum((r.get("upload_bytes") or 0)+(r.get("download_bytes") or 0) for r in good)
+        if total:
+            parts.append(human_bytes(total))
+    retries=sum(max(0,r.get("attempts",0)-1) for r in rows)
+    if retries:
+        parts.append(localize("повторы ","retries ")+str(retries))
+    parts.extend(status_cell(k)[0]+": "+str(v) for k,v in counts.items() if k!="OK")
+    short_note(" · ".join(parts),"1;32" if len(good)==len(rows) else "1;33")
+    if any((r.get(d+"_retransmits") or 0)>0 for r in good for d in ("upload","download")):
+        short_note(localize("TCP-повторы — счётчики отправителей, не процент потерь. Сравните с P1.",
+                            "TCP retransmits are sender counters, not packet-loss %. Compare with P1."),"90")
+    if len(good)!=len(rows):
+        short_note(localize("Причины и полные метрики: --verbose или --out КАТАЛОГ.","Details and raw metrics: --verbose or --out DIR."),"90")
 
 def summarize(rows, endpoints, elapsed, a):
     section("ИТОГОВАЯ СВОДКА")
@@ -1307,7 +1660,7 @@ def key_value_table(items):
     t = Table(["Параметр","Значение"],[27,min(78,max(20,WIDTH-30))],[14,12])
     t.start()
     for key,value in items:
-        t.row([tr(key),tr(value)])
+        t.row([tr(key),(tr(value[0]),value[1]) if isinstance(value,tuple) else tr(value)])
     t.finish()
 
 def title_banner():
@@ -1329,6 +1682,14 @@ def settings_table(a,servers,count):
     items.append(("ICMP","Нет" if a.no_ping else "После измерений"))
     key_value_table(items)
 
+
+def enrich_rows(rows,endpoints):
+    lookup={endpoint_key(e):e for e in endpoints}
+    for r in rows:
+        e=lookup.get(endpoint_key(r),{})
+        for k in ("icmp_rtt_ms","icmp_loss_percent","geo_country","geo_city","geo_asn","geo_org","geo_source","asn_source"):
+            if k in e:
+                r[k]=e[k]
 
 def save(out, rows, endpoints, elapsed, a):
     if not out:
@@ -1376,6 +1737,8 @@ def main(argv):
                             selected.no_color = a.no_color
                             selected.color = a.color
                             selected.no_live = a.no_live
+                            for name in ("lang","verbose","geo_online","geo_city_db","geo_asn_db"):
+                                setattr(selected,name,getattr(a,name))
                             a = selected
                             break
             except KeyboardInterrupt:
@@ -1419,29 +1782,36 @@ def main(argv):
             return 2
     planned = plan_tasks(servers,a)
     title_banner()
-    settings_table(a,servers,len(planned))
-    if net is not None:
+    if a.verbose:
+        settings_table(a,servers,len(planned))
+    else:
+        compact_settings(a,servers,planned)
+    if net is not None and a.verbose:
         short_note("Выбранные семейства: "+family_label(a.family)+" · по локальной маршрутизации (или вручную).","36")
     streaming = False
     if not a.precheck:
-        try:
-            ver = output_of(["iperf3","--version"],3).stdout.splitlines()[0]
-        except (OSError,IndexError,subprocess.TimeoutExpired):
-            ver = "iPerf3"
+        if a.verbose:
+            try:
+                ver = output_of(["iperf3","--version"],3).stdout.splitlines()[0]
+            except (OSError,IndexError,subprocess.TimeoutExpired):
+                ver = "iPerf3"
         if LIVE:
             try:
                 streaming = "--json-stream" in output_of(["iperf3","--help"],3).stdout
             except (OSError,subprocess.TimeoutExpired):
                 pass
-        short_note(f"{ver} · {platform.system()} {platform.machine()} · CPU: {os.cpu_count() or '—'}")
-        short_note("Замеры последовательно. TCP без ограничения; UDP с лимитом. Тест расходует трафик.","33")
+        if a.verbose:
+            short_note(f"{ver} · {platform.system()} {platform.machine()} · CPU: {os.cpu_count() or '—'}")
+        short_note(localize("TCP без ограничения · тест расходует трафик.","TCP uncapped · tests use network data."),"33")
     rows, endpoints, cache = [], [], {}
-    section("ИЗМЕРЕНИЯ" if not a.precheck else "ПРОВЕРКА ПОРТА")
-    if not a.precheck:
+    if a.verbose:
+        section("ИЗМЕРЕНИЯ" if not a.precheck else "ПРОВЕРКА ПОРТА")
+    if not a.precheck and a.verbose:
         short_note("↕ одновременно · ↑ отдача · ↓ приём · P — число TCP-потоков")
         if streaming:
             short_note("Во время теста — текущая скорость интервала; в итоговой строке — скорость получателя.","90")
-    progress = Progress(len(planned))
+    progress = Progress(len(planned)) if a.verbose else CompactProgress(len(planned))
+    geo=GeoLookup(a)
     def runner(task,attempt):
         key = (task["code"],task["ip_family"])
         if key not in cache:
@@ -1458,20 +1828,27 @@ def main(argv):
             on_interval=(lambda data:progress.update(task,len(rows)+1,"Замер",data)) if streaming and progress.live else None)
     try:
         run_queue(planned,a,runner,rows,on_result=lambda rs:save(out,rs,endpoints,time.monotonic()-started,a),progress=progress)
-        section("СЕТЕВАЯ ДОСТУПНОСТЬ")
-        scan = Table(["Город","IP","Адрес / DNS","RTT, мс","Потери"],[24,4,39,9,9],[13,4,13,7,7],right=(3,4))
-        scan.start()
-        for endpoint in endpoints:
+        if a.verbose:
+            section("СЕТЕВАЯ ДОСТУПНОСТЬ")
+            scan = Table(["Город","IP","Адрес / DNS","RTT, мс","Потери"],[24,4,39,9,9],[13,4,13,7,7],right=(3,4))
+            scan.start()
+        for i,endpoint in enumerate(endpoints,1):
             addr = endpoint["addresses"][0] if endpoint["addresses"] else None
             family = endpoint["ip_family"]
+            if not a.verbose:
+                progress.draw(localize("Диагностика IP","IP diagnostics")+f" {i}/{len(endpoints)} · "+tr(endpoint["city"])+f" IPv{family}")
             rtt,loss = ping(addr,family) if addr and not a.no_ping else (None,None)
             endpoint.update(icmp_rtt_ms=rtt,icmp_loss_percent=loss)
-            address_cell = (addr,"32") if addr else status_cell(endpoint["dns_status"])
-            rtt_cell = metric_cell(rtt,2) if rtt is not None else (("Нет отв.","33") if loss==100 else ("—","90"))
-            loss_cell = (number(loss,1)+"%","32" if loss==0 else "33") if loss is not None else ("—","90")
-            scan.row([endpoint["city"],f"IPv{family}",address_cell,rtt_cell,loss_cell])
-        scan.finish()
-        short_note("—: нет данных ICMP. Отсутствие ICMP не означает недоступность iPerf3.","90")
+            endpoint.update(geo.get(addr))
+            if a.verbose:
+                address_cell = ((addr+("\n"+geo_label(endpoint) if geo_label(endpoint) else "")),"32") if addr else (endpoint["hostname"]+"\n"+status_cell(endpoint["dns_status"])[0],"33")
+                rtt_cell = metric_cell(rtt,2) if rtt is not None else (("Нет отв.","33") if loss==100 else ("—","90"))
+                loss_cell = (number(loss,1)+"%","32" if loss==0 else "33") if loss is not None else ("—","90")
+                scan.row([endpoint["city"],f"IPv{family}",address_cell,rtt_cell,loss_cell])
+        progress.clear()
+        if a.verbose:
+            scan.finish()
+            short_note("—: нет данных ICMP. Отсутствие ICMP не означает недоступность iPerf3.","90")
     except KeyboardInterrupt:
         progress.clear()
         print("\n"+paint("Прервано. Сохранены завершённые замеры.","33"))
@@ -1481,14 +1858,24 @@ def main(argv):
         for t in planned:
             if key(t) not in completed_keys:
                 rows.append({**t,"status":"CANCELLED","attempts":0,"error":"Прервано"})
-        summarize(rows,endpoints,time.monotonic()-started,a)
+        enrich_rows(rows,endpoints)
+        if a.verbose:
+            summarize(rows,endpoints,time.monotonic()-started,a)
+        else:
+            compact_report(rows,endpoints,a)
+            compact_summary(rows,time.monotonic()-started,a)
         save(out,rows,endpoints,time.monotonic()-started,a)
         return 130
     except OSError as e:
         print(f"Ошибка ввода-вывода: {e}",file=sys.stderr)
         return 2
     elapsed = time.monotonic()-started
-    summarize(rows,endpoints,elapsed,a)
+    enrich_rows(rows,endpoints)
+    if a.verbose:
+        summarize(rows,endpoints,elapsed,a)
+    else:
+        compact_report(rows,endpoints,a)
+        compact_summary(rows,elapsed,a)
     save(out,rows,endpoints,elapsed,a)
     if out:
         short_note(f"Отчёт и исходные данные: {out}")
