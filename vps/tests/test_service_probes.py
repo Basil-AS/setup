@@ -202,6 +202,97 @@ class TestProbes(unittest.TestCase):
         self.assertEqual(p.classify(q,4,200,'{"requestCountry":"DE"}','',effective=q.url)['country'],'DE')
         self.assertIsNone(p.classify(q,4,200,'{"requestCountry":"DE"}','',effective='https://accounts.google.com/')['country'])
 
+    def test_2026_probes_and_parsers(self):
+        import json
+        # Disney+ Bamgrid GraphQL
+        q_reg=probe('disney','bamgrid_region')
+        r_reg=p.classify(q_reg,4,200,json.dumps({'extensions':{'sdk':{'session':{'location':{'countryCode':'DE'}}}}}),'')
+        self.assertEqual(r_reg['country'],'DE')
+        q_acc=probe('disney','bamgrid_access')
+        r_acc=p.classify(q_acc,4,200,json.dumps({'extensions':{'sdk':{'session':{'inSupportedLocation':True,'location':{'countryCode':'DE'}}}}}),'')
+        self.assertEqual(r_acc['status'],'http_reachable')
+        self.assertTrue(r_acc['feature_verified'])
+        r_acc_no=p.classify(q_acc,4,200,json.dumps({'extensions':{'sdk':{'session':{'inSupportedLocation':False}}}}),'')
+        self.assertEqual(r_acc_no['status'],'region_rejected')
+
+        # YouTube Premium Browse
+        q_yt=probe('youtube_premium','innertube_browse')
+        r_yt=p.classify(q_yt,4,200,'{"header":{"premiumPurchaseButtonRenderer":{}}}','')
+        self.assertEqual(r_yt['status'],'http_reachable')
+        self.assertTrue(r_yt['feature_verified'])
+        self.assertEqual(p.classify(q_yt,4,200,'YouTube Premium is not available in your country','')['status'],'region_rejected')
+
+        # Spotify Signup
+        q_sp=probe('spotify_signup','signup_access')
+        r_sp=p.classify(q_sp,4,200,'{"status":1,"is_country_launched":true,"country":"DE"}','')
+        self.assertEqual(r_sp['status'],'http_reachable')
+        self.assertTrue(r_sp['feature_verified'])
+        self.assertEqual(p.classify(q_sp,4,200,'{"status":320,"is_country_launched":false}','')['status'],'region_rejected')
+
+        # Google ZZ Unknown Region
+        r_zz=self.result('google','accounts_region',"<input name='region' value='ZZ'>")
+        self.assertIsNone(r_zz['country'])
+        self.assertEqual(r_zz.get('unrecognized_region'),'ZZ')
+        self.assertEqual(r_zz['error'],'google_unknown_region_zz')
+
+        # Reddit ip_blocked vs Anthropic region_rejected
+        r_red=self.result('reddit_guest','landing','Blocked by network security',403)
+        self.assertEqual(r_red['status'],'ip_blocked')
+        r_ant=self.result('anthropic_api','api_http','{"error":{"message":"Request not allowed"}}',403)
+        self.assertEqual(r_ant['status'],'region_rejected')
+
+        # Bilibili global Chinese names and calling codes
+        q_bili=probe('bilibili','zone')
+        self.assertEqual(p.classify(q_bili,4,200,'{"code":0,"data":{"country":"荷兰"}}','')['country'],'NL')
+        self.assertEqual(p.classify(q_bili,4,200,'{"code":0,"data":{"country":"","country_code":49}}','')['country'],'DE')
+
+        # Cloudflare & Netflix CDN edge_country / iata / node (country stays None)
+        q_cf=probe('cloudflare_cdn','speed_meta')
+        r_cf=p.classify(q_cf,4,200,'{"colo":{"iata":"FRA","cca2":"DE"}}','')
+        self.assertIsNone(r_cf['country'])
+        self.assertEqual(r_cf['edge_country'],'DE')
+        self.assertEqual(r_cf['iata'],'FRA')
+        self.assertEqual(r_cf['node'],'FRA')
+        q_nf=probe('netflix_cdn','fast_targets')
+        r_nf=p.classify(q_nf,4,200,'{"targets":[{"location":{"city":"Frankfurt","country":"DE"},"url":"https://ipv4-c001-fra001-ix.1.oca.nflxvideo.net/"}]}','')
+        self.assertIsNone(r_nf['country'])
+        self.assertEqual(r_nf['edge_country'],'DE')
+        self.assertEqual(r_nf['iata'],'FRA')
+
+        # ipapi.is "The Netherlands" and Net.Coffee snake_case trust_score
+        q_ipapi=p.P('ipapi_is','ipapi.is','explicit_ip','https://api.ipapi.is/?q=203.0.113.1','json','geoip',path='location.country_code')
+        r_nl=p.classify(q_ipapi,4,200,'{"country":"The Netherlands","location":{"city":"Amsterdam"}}','')
+        self.assertEqual(r_nl['country'],'NL')
+        q_nc=p.P('netcoffee','Net.Coffee','explicit_ip','https://ip.net.coffee/api/iprisk/203.0.113.1','json','ip_reputation')
+        r_nc=p.classify(q_nc,4,200,'{"ip":"203.0.113.1","trust_score":84,"company_type":"hosting"}','')
+        self.assertEqual(r_nc['trust_score'],84)
+        self.assertEqual(r_nc['reputation_type'],'hosting')
+
+        # RIPEstat RIR
+        q_ripe=p.P('ripe','RIPEstat','explicit_ip','https://stat.ripe.net/data/rir-stats-country/data.json?resource=203.0.113.1','json','registry',path='data.located_resources.0.location')
+        r_ripe=p.classify(q_ripe,4,200,'{"data":{"located_resources":[{"location":"NL"}]}}','')
+        self.assertEqual(r_ripe['country'],'NL')
+
+    def test_region_dashboard_rendering(self):
+        dash_spec=importlib.util.spec_from_file_location('region_dashboard',pathlib.Path(__file__).resolve().parents[1]/'src/region_dashboard.py')
+        dash=importlib.util.module_from_spec(dash_spec);dash_spec.loader.exec_module(dash)
+        records=[
+            {'service':'google','label':'Google','method':'accounts_region','kind':'service_region','ip_version':4,'country':'DE','status':'country_observed','http_status':200,'transport_family':4,'family_verified':True},
+            {'service':'youtube','label':'YouTube','method':'html_region','kind':'service_region','ip_version':4,'country':'DE','status':'country_observed','http_status':200,'transport_family':4,'family_verified':True},
+            {'service':'openai_api','label':'OpenAI API','method':'api_http','kind':'availability','ip_version':4,'country':None,'status':'auth_required','http_status':401,'transport_family':4,'family_verified':True},
+            {'service':'ipinfo','label':'ipinfo.io','method':'explicit_ip','kind':'geoip','ip_version':4,'country':'DE','status':'country_observed','http_status':200,'transport_family':4,'family_verified':True},
+            {'service':'cloudflare_cdn','label':'Cloudflare','method':'speed_meta','kind':'cdn','ip_version':4,'country':None,'edge_country':'DE','iata':'FRA','node':'FRA','status':'node_observed','http_status':200,'transport_family':4,'family_verified':True},
+        ]
+        meta={'ipv4':'203.0.113.42','asn_4':'64496','org_4':'Example Hosting','rdap_country_4':'DE'}
+        for lang in ('ru','en'):
+            for width in (46,88):
+                lines=dash.render_dashboard(records,width=width,color=False,lang=lang,emoji=True,mask_ip=True,requested_families=[4],host_meta=meta,ipregion_mode=True)
+                joined='\n'.join(lines)
+                self.assertIn('203.0.*.*',joined)
+                self.assertNotIn('203.0.113.42',joined)
+                self.assertIn('DE',joined)
+                self.assertTrue(all(dash.visible_width(ln)<=width for ln in lines),[(dash.visible_width(x),x) for x in lines if dash.visible_width(x)>width])
+
     def test_native_error(self):
         # No external traffic: the reserved local port is deliberately not in use.
         try: http=p.NativeHTTP()

@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "iperf-mts.sh"
 mts = types.ModuleType("mts")
-exec(compile(SCRIPT.read_text().split("<<'PYTHON'\n", 1)[1].rsplit("\nPYTHON", 1)[0], str(SCRIPT), "exec"), mts.__dict__)
+exec(compile(SCRIPT.read_text(encoding="utf-8").split("<<'PYTHON'\n", 1)[1].rsplit("\nPYTHON", 1)[0], str(SCRIPT), "exec"), mts.__dict__)
 
 def network(v4="ready",v6="ready"):
     return {f:{"state":state,"source":None,"dev":None,"addresses":[]} for f,state in ((4,v4),(6,v6))}

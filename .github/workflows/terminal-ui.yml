@@ -3,40 +3,60 @@ on:
   push:
     paths:
       - 'iperf-mts.sh'
-      - 'tests/test_iperf_mts.py'
+      - 'tests/**'
       - 'vps/**'
       - 'common/**'
-      - 'tests/test_terminal_ui.py'
       - '.github/workflows/terminal-ui.yml'
   pull_request:
     paths:
       - 'iperf-mts.sh'
-      - 'tests/test_iperf_mts.py'
+      - 'tests/**'
       - 'vps/**'
       - 'common/**'
-      - 'tests/test_terminal_ui.py'
       - '.github/workflows/terminal-ui.yml'
 jobs:
   terminal-tools:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Bash syntax
+      - name: Bash syntax & ShellCheck
         run: |
           bash -n iperf-mts.sh
           bash -n vps/vps-audit.sh
+          shellcheck --severity=warning iperf-mts.sh vps/vps-audit.sh vps/tests/test-vps-audit.sh
           python3 common/embed_terminal_ui.py --check
+          python3 vps/src/embed_probes.py --check
       - name: MTS iperf offline suite
         run: python3 -m unittest discover -s tests -p 'test_iperf_mts.py' -v
-      - name: VPS native service probes
+      - name: VPS native service probes & UI tests
         run: |
-          python3 vps/src/embed_probes.py --check
           python3 -m unittest discover -s vps/tests -p 'test_*.py' -v
           python3 -m unittest discover -s tests -p 'test_terminal_ui.py' -v
       - name: VPS audit offline suite
         run: bash vps/tests/test-vps-audit.sh
       - name: VPS interactive TTY wizard
         run: python3 vps/tests/test-tty.py
+
+  cross-os-python:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Verify embedded modules & portable Python tests
+        shell: bash
+        run: |
+          python common/embed_terminal_ui.py --check
+          python vps/src/embed_probes.py --check
+          python -m unittest discover -s tests -p 'test_terminal_ui.py' -v
+          python -m unittest discover -s tests -p 'test_iperf_mts.py' -v
+          python -m unittest discover -s vps/tests -p 'test_service_probes.py' -v
+
   live-observations:
     if: github.event_name == 'pull_request' || github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest

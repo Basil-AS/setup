@@ -1,0 +1,101 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Тег релиза (например, v1.0.0)'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Verify syntax, ShellCheck, embeds, and tests
+        run: |
+          bash -n iperf-mts.sh
+          bash -n vps/vps-audit.sh
+          shellcheck --severity=warning iperf-mts.sh vps/vps-audit.sh vps/tests/test-vps-audit.sh
+          python3 common/embed_terminal_ui.py --check
+          python3 vps/src/embed_probes.py --check
+          python3 -m unittest discover -s tests -p 'test_*.py' -v
+          python3 -m unittest discover -s vps/tests -p 'test_*.py' -v
+          bash vps/tests/test-vps-audit.sh
+          python3 vps/tests/test-tty.py
+      - name: Stage release artifacts, SHA256SUMS.txt, and SPDX SBOM
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          mkdir -p dist
+          cp vps/vps-audit.sh dist/vps-audit.sh
+          cp iperf-mts.sh dist/iperf-mts.sh
+          cp vps/compare.py dist/vps-compare.py
+          chmod +x dist/vps-audit.sh dist/iperf-mts.sh dist/vps-compare.py
+          (cd dist && sha256sum vps-audit.sh iperf-mts.sh vps-compare.py > SHA256SUMS.txt)
+          python3 - "$RELEASE_TAG" <<'PYSBOM'
+          import datetime, hashlib, json, pathlib, sys
+          tag = sys.argv[1]
+          dist = pathlib.Path("dist")
+          files = ["vps-audit.sh", "iperf-mts.sh", "vps-compare.py"]
+          packages = []
+          for name in files:
+              digest = hashlib.sha256((dist / name).read_bytes()).hexdigest()
+              packages.append({
+                  "name": name,
+                  "SPDXID": "SPDXRef-" + name.replace(".", "-"),
+                  "versionInfo": tag,
+                  "downloadLocation": f"https://github.com/Basil-AS/setup/releases/download/{tag}/{name}",
+                  "filesAnalyzed": False,
+                  "licenseConcluded": "MIT",
+                  "licenseDeclared": "MIT",
+                  "checksums": [{"algorithm": "SHA256", "checksumValue": digest}],
+              })
+          sbom = {
+              "spdxVersion": "SPDX-2.3",
+              "dataLicense": "CC0-1.0",
+              "SPDXID": "SPDXRef-DOCUMENT",
+              "name": f"setup-{tag}",
+              "documentNamespace": f"https://github.com/Basil-AS/setup/releases/tag/{tag}",
+              "creationInfo": {
+                  "created": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                  "creators": ["Organization: Basil-AS", "Tool: setup-release-workflow"],
+              },
+              "packages": packages,
+          }
+          (dist / "sbom.spdx.json").write_text(json.dumps(sbom, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+          PYSBOM
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          body: |
+            ## Релиз ${{ github.ref_name }}
+
+            Автономные однофайловые скрипты диагностики Linux VPS и сети.
+
+            ### Состав артефактов
+            - `vps-audit.sh` — комплексная диагностика VPS, VPN, GeoIP, репутации и регионов сервисов (включая быстрый режим `--ipregion`)
+            - `iperf-mts.sh` — тест пропускной способности и задержек до региональных узлов МТС (IPv4/IPv6, TCP/UDP)
+            - `vps-compare.py` — сравнение JSON-отчётов VPS Audit без искусственного общего рейтинга
+            - `SHA256SUMS.txt` — контрольные суммы SHA-256 всех артефактов
+            - `sbom.spdx.json` — спецификация состава (SPDX 2.3)
+
+            ### Проверка целостности
+            ```bash
+            sha256sum -c SHA256SUMS.txt
+            ```
+          files: |
+            dist/vps-audit.sh
+            dist/iperf-mts.sh
+            dist/vps-compare.py
+            dist/SHA256SUMS.txt
+            dist/sbom.spdx.json

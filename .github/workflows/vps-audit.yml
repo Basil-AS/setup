@@ -15,8 +15,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Shell syntax
-        run: bash -n vps/vps-audit.sh
+      - name: Shell syntax & ShellCheck
+        run: |
+          bash -n vps/vps-audit.sh
+          shellcheck --severity=warning vps/vps-audit.sh vps/tests/test-vps-audit.sh
       - name: Native service probes
         run: |
           python3 common/embed_terminal_ui.py --check

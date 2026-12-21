@@ -18,7 +18,9 @@ FIELDS = (
     ("AES-256-GCM", "aes-256-gcm", "MB/s"),
     ("ChaCha20-Poly1305", "chacha20-poly1305", "MB/s"),
     ("IPv4 download", "download_4", "Mbps"),
+    ("IPv4 upload", "upload_4", "Mbps"),
     ("IPv6 download", "download_6", "Mbps"),
+    ("IPv6 upload", "upload_6", "Mbps"),
 )
 
 
@@ -173,15 +175,16 @@ def main() -> int:
         "AES-256-GCM": "AES-256-GCM",
         "ChaCha20-Poly1305": "ChaCha20-Poly1305",
         "IPv4 download": "Загрузка IPv4",
+        "IPv4 upload": "Отдача IPv4",
         "IPv6 download": "Загрузка IPv6",
+        "IPv6 upload": "Отдача IPv6",
         "Disk 4K read": "Диск 4K, чтение",
         "Disk 4K write": "Диск 4K, запись",
     }
-    for part in wrap("VPS  /  Audit  •  " + ("Сравнение" if ru else "Compare"), width - 2):
-        print("  " + paint(part, "1;36"))
-    print(paint("  " + "━" * min(60, width - 4), "36"))
+    for part in wrap("┃  VPS Audit · " + ("Сравнение" if ru else "Compare"), width):
+        print(paint(part, "1;36"))
     print()
-    print(paint("  ━━  " + ("ИЗМЕРЕНИЯ" if ru else "MEASUREMENTS"), "1;36"))
+    print(paint("▌ " + ("ИЗМЕРЕНИЯ" if ru else "MEASUREMENTS"), "1;36"))
     print(paint("─" * width, "90"))
     rows = []
     units = {"events/s": "событ./с", "MB/s": "МБ/с", "Mbps": "Мбит/с"} if ru else {}

@@ -1,31 +1,112 @@
 # setup
 
-Инструменты диагностики Linux и сети, установочные скрипты и конфигурации.
+[![Unified terminal tools](https://github.com/Basil-AS/setup/actions/workflows/terminal-ui.yml/badge.svg)](https://github.com/Basil-AS/setup/actions/workflows/terminal-ui.yml)
+[![VPS audit](https://github.com/Basil-AS/setup/actions/workflows/vps-audit.yml/badge.svg)](https://github.com/Basil-AS/setup/actions/workflows/vps-audit.yml)
+[![Release](https://img.shields.io/github/v/release/Basil-AS/setup?display_name=tag&sort=semver)](https://github.com/Basil-AS/setup/releases)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![Platforms](https://img.shields.io/badge/Platforms-Linux%20%7C%20macOS%20%7C%20Windows%20(Python)-informational)](#быстрая-установка-зависимостей)
+
+Автономные однофайловые инструменты диагностики Linux VPS, качества IP-адресов, регионов сервисов и пропускной способности сети. Не устанавливают пакеты автоматически и не изменяют системную конфигурацию.
+
+## Возможности
+
+| Инструмент | Версия | Назначение | Ключевые функции |
+|---|---|---|---|
+| **[VPS Audit](vps/README.md)** (`vps/vps-audit.sh`) | `1.0.0` | Комплексная диагностика VPS, VPN и регионов сервисов | Система, CPU/AES/ChaCha, `fio`, ядро VPN, IPv4/IPv6, **быстрый режим `--ipregion`**, 2026 карточный UI (`╭─ ... ─╮`), 15 баз GeoIP + MaxMind, CDN PoP, репутация IP, `--emoji`, `--mask-ip`, JSON-экспорт |
+| **[MTS iPerf](docs/iperf-mts.md)** (`iperf-mts.sh`) | `2.7.0` | Тест скорости и качества канала до 15 узлов МТС | TCP/UDP, дуплекс и раздельные направления, IPv4/IPv6, автовыбор маршрута, повтор при `BUSY`, ICMP RTT/потери, JSON/CSV |
+| **[VPS Compare](vps/README.md#сравнение-отчётов)** (`vps/compare.py`) | `1.0.0` | Сравнение JSON-отчётов VPS Audit | Построчное сравнение CPU, криптографии, диска 4K и IPv4/IPv6 download/upload без искусственного общего балла |
 
 ## Быстрый запуск
 
-### VPS Audit — диагностика сервера
+### VPS Audit — полный мастер или быстрый IPRegion
 
-Система, CPU, память, диск, виртуализация, возможности ядра для VPN, IPv4/IPv6, геолокация, репутация IP и регионы сервисов.
+Интерактивный мастер (читает ответы через `/dev/tty`, работает из `curl | bash`):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/vps/vps-audit.sh | bash
 ```
 
-[Документация и параметры](vps/README.md)
+Быстрая проверка регионов, AI-сервисов, GeoIP, репутации и CDN (с флагами и маскировкой IP для скриншотов):
 
-### MTS iPerf — тест скорости сети
+```bash
+curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/vps/vps-audit.sh | bash -s -- --ipregion --emoji --mask-ip
+```
 
-Скорость загрузки и отдачи до региональных узлов МТС, TCP/UDP, задержка, потери и джиттер по IPv4/IPv6.
+### MTS iPerf — тест скорости до узлов МТС
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/iperf-mts.sh | bash
 ```
 
-[Документация и параметры](docs/iperf-mts.md)
+Быстрый неинтерактивный тест Москвы:
 
----
+```bash
+curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/iperf-mts.sh | bash -s -- --quick --server msk
+```
 
-Оба теста открывают интерактивное меню в терминале. Для быстрого автоматического теста добавьте `-s -- --quick` после `bash`. По умолчанию отчёты на русском языке.
+> **Рекомендация по безопасности:** вместо `curl | bash` скачайте релизный артефакт из [GitHub Releases](https://github.com/Basil-AS/setup/releases), проверьте контрольную сумму `sha256sum -c SHA256SUMS.txt` и запустите локально.
 
-Перед запуском удалённых скриптов можно скачать и проверить их содержимое. Расширенные тесты создают нагрузку и используют сетевой трафик.
+## Пример вывода (`--ipregion --emoji --mask-ip`)
+
+```text
+┃  VPS Audit · IPRegion  v1.0.0
+┃
+┃  IPv4  203.0.*.*  AS64496 Example Hosting  реестр 🇩🇪 DE
+┃  IPv6  2001:db8:1::*  AS64496 Example Hosting  реестр 🇩🇪 DE
+┃
+┃   DE   Германия  большинство сервисов
+┃  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━──────  38/42 проверок в норме
+
+╭─ 🌐 Платформы ──────────────────────────╮ ╭─ 🤖 AI сервисы ────────────────────────╮
+│ Сервис            IPv4     IPv6         │ │ Сервис            IPv4     IPv6        │
+│ Google            🇩🇪 DE    🇩🇪 DE        │ │ Gemini Web        ✓        ✓           │
+│ YouTube           🇩🇪 DE    🇩🇪 DE        │ │ Gemini API        ✓        ✓           │
+│ ChatGPT           🇩🇪 DE    🇩🇪 DE        │ │ OpenAI API        ✓        ✓           │
+│ Claude            🇩🇪 DE    🇩🇪 DE        │ │ Anthropic API     ✓        ✓           │
+│ Netflix           🇩🇪 DE    🇩🇪 DE        │ │ DeepSeek API      ✓        ✓           │
+│ Disney+           🇩🇪 DE    🇩🇪 DE        │ │ Perplexity API    ✓        ✓           │
+╰─────────────────────────────────────────╯ ╰────────────────────────────────────────╯
+
+╭─ 🗺️ GeoIP · 🇩🇪 DE 15/15 ───────────────────────────────────────────────────────────╮
+│ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ │
+│ ✅ Все базы GeoIP согласны                                                         │
+╰────────────────────────────────────────────────────────────────────────────────────╯
+
+┃  ⚡ CDN
+┃  Сервис        IPv4     IPv6     Узел
+┃  Cloudflare    🇩🇪 DE    🇩🇪 DE    FRA · FRA
+┃  YouTube       🇩🇪 DE    🇩🇪 DE    fra16s52 · fra16s52
+┃  Netflix       🇩🇪 DE    🇩🇪 DE    c001-fra001 · c001-fra001
+```
+
+## Быстрая установка зависимостей
+
+Базовый минимум для обоих скриптов — `bash`, `python3` и `curl`. Дополнительные утилиты (`iperf3`, `fio`, `sysbench`, `openssl`, `iputils-ping`, `mmdb-bin`) используются только в соответствующих режимах.
+
+| ОС / Дистрибутив | Команда установки |
+|---|---|
+| **Debian / Ubuntu** | `sudo apt-get update && sudo apt-get install -y bash python3 curl openssl iproute2 iputils-ping iperf3 fio sysbench` |
+| **Alpine Linux** | `apk add --no-cache bash python3 curl openssl iproute2 iputils iperf3 fio` |
+| **RHEL / AlmaLinux / Rocky** | `sudo dnf install -y bash python3 curl openssl iproute iputils iperf3 fio` |
+| **Arch Linux** | `sudo pacman -S --needed bash python curl openssl iproute2 iputils iperf3 fio sysbench` |
+| **macOS (Homebrew)** | `brew install bash python3 curl iperf3 fio` |
+
+## Устранение типовых проблем
+
+| Проблема | Причина и решение |
+|---|---|
+| `Python 3 is not installed` | Установите `python3` (см. таблицу выше). Внешние pip-пакеты не требуются — используется только стандартная библиотека Python 3. |
+| Интерактивное меню не открывается при `curl \| bash` | Запускайте в интерактивном SSH/TTY-сеансе (для `ssh` с командой добавьте `-t`). Для автоматизации без TTY используйте `--quick`, `--ipregion` или `--non-interactive`. |
+| Некорректное отображение рамок или флагов (`--emoji`) | Убедитесь, что локаль терминала использует UTF-8 (`LC_ALL=C.UTF-8`), а шрифт терминала поддерживает символы Unicode Box Drawing и emoji. Без `--emoji` используются чистые ASCII/ISO-коды. |
+| В `vps-audit.sh` часть сервисов показывает `?` или `защита` | Сервис вернул антибот-страницу, таймаут или не содержит собственного маркера региона; инструмент не подставляет GeoIP вместо ответа сервиса. Подробности доступны с `--verbose` и `--json`. |
+| В `iperf-mts.sh` узел отвечает `BUSY` | Публичный узел МТС занят другим клиентом; скрипт автоматически переставляет задачу в конец очереди и повторяет попытку (настраивается `--retries` и `--retry-delay`). |
+
+## Документация и политика
+
+- [Документация VPS Audit](vps/README.md)
+- [Документация MTS iPerf](docs/iperf-mts.md)
+- [Контракт терминального UI](docs/terminal-ui.md)
+- [Обзор референсов и методика проверок](docs/reference-review.md)
+- [Журнал изменений](CHANGELOG.md)
+- [Политика безопасности](SECURITY.md)
+- [Лицензия MIT](LICENSE)

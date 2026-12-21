@@ -1,0 +1,28 @@
+name: Предложить улучшение
+description: Предложить новый сервис проверки, флаг или улучшение интерфейса
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: tool
+    attributes:
+      label: Инструмент
+      options:
+        - vps/vps-audit.sh
+        - iperf-mts.sh
+        - vps/compare.py
+        - Общий терминальный UI
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: Суть предложения
+      placeholder: "Опишите задачу и ожидаемый результат."
+    validations:
+      required: true
+  - type: textarea
+    id: method
+    attributes:
+      label: Источник сигнала или API (если предлагается новый сервис)
+      placeholder: "Укажите публичный read-only endpoint без авторизации и точный маркер страны/доступности."
