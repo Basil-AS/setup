@@ -1,0 +1,48 @@
+name: Сообщить об ошибке
+description: Сообщить о проблеме в vps-audit.sh, iperf-mts.sh или compare.py
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Спасибо за обращение! **Не публикуйте** реальные IP-адреса, приватные домены, хостнеймы, ключи доступа и сырые журналы вашей инфраструктуры — используйте обезличенные примеры (`203.0.113.x`, `2001:db8::`, `example.com`) или флаг `--mask-ip`.
+  - type: dropdown
+    id: tool
+    attributes:
+      label: Инструмент
+      options:
+        - vps/vps-audit.sh
+        - iperf-mts.sh
+        - vps/compare.py
+        - Документация / CI
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Версия скрипта и ОС
+      placeholder: "Например: vps-audit.sh 1.0.0, Ubuntu 24.04, bash 5.2, Python 3.12"
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Команда запуска и шаги воспроизведения
+      placeholder: "bash vps/vps-audit.sh --ipregion --ipv4 --mask-ip"
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Ожидаемое и фактическое поведение
+      placeholder: "Опишите, что произошло и что ожидалось."
+    validations:
+      required: true
+  - type: checkboxes
+    id: privacy
+    attributes:
+      label: Проверка конфиденциальности
+      options:
+        - label: Я удалил(а) реальные IP-адреса, домены, токены и персональные данные из описания
+          required: true

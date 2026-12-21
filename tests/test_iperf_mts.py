@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 SCRIPT = Path(__file__).resolve().parents[1] / "iperf-mts.sh"
 mts = types.ModuleType("mts")
-exec(compile(SCRIPT.read_text().split("<<'PYTHON'\n", 1)[1].rsplit("\nPYTHON", 1)[0], str(SCRIPT), "exec"), mts.__dict__)
+exec(compile(SCRIPT.read_text(encoding="utf-8").split("<<'PYTHON'\n", 1)[1].rsplit("\nPYTHON", 1)[0], str(SCRIPT), "exec"), mts.__dict__)
 
 def network(v4="ready",v6="ready"):
     return {f:{"state":state,"source":None,"dev":None,"addresses":[]} for f,state in ((4,v4),(6,v6))}
@@ -66,10 +66,12 @@ class TestMTS(unittest.TestCase):
             mts.ping("2001:db8::1",6,"2001:db8::2")
         self.assertIn("-I",proc.call_args.args[0])
         self.assertIn("2001:db8::2",proc.call_args.args[0])
+    @unittest.skipIf(os.name == "nt", "POSIX bash/pipe selectors required")
     def test_shell_syntax(self):
         subprocess.run(["bash","-n",str(SCRIPT)],check=True)
+    @unittest.skipIf(os.name == "nt", "POSIX bash/pipe selectors required")
     def test_pipe(self):
-        r=subprocess.run(["bash","-s","--","--version"],input=SCRIPT.read_text(),text=True,capture_output=True,check=True)
+        r=subprocess.run(["bash","-s","--","--version"],input=SCRIPT.read_text(encoding="utf-8"),text=True,encoding="utf-8",capture_output=True,check=True)
         self.assertEqual(r.stdout.strip(),mts.VERSION)
     def test_catalog(self):
         self.assertEqual(len(mts.SERVERS),15)
@@ -241,6 +243,7 @@ class TestMTS(unittest.TestCase):
                     except OSError:
                         pass
                 os.close(fd)
+    @unittest.skipIf(os.name == "nt", "POSIX bash/pipe selectors required")
     def test_stream(self):
         events=[{"event":"start","data":{}},{"event":"interval","data":{"sum":summary(100e6)}},
                 {"event":"end","data":{"sum_sent":summary(100e6),"sum_received":summary(90e6)}}]
@@ -508,11 +511,11 @@ class TestMTS(unittest.TestCase):
         mts.enrich_rows(rows,endpoints)
         with tempfile.TemporaryDirectory() as d:
             mts.save(Path(d),rows,endpoints,1,mts.parse_args([]))
-            with (Path(d)/"summary.csv").open() as f:
+            with (Path(d)/"summary.csv").open(encoding="utf-8") as f:
                 exported=next(csv.DictReader(f))
             self.assertEqual(exported["geo_asn"],"64500")
             self.assertEqual(exported["icmp_rtt_ms"],"1.5")
-            self.assertEqual(json.loads((Path(d)/"summary.json").read_text())["results"][0]["geo_source"],"City.mmdb")
+            self.assertEqual(json.loads((Path(d)/"summary.json").read_text(encoding="utf-8"))["results"][0]["geo_source"],"City.mmdb")
 
 if __name__=="__main__":
     unittest.main()

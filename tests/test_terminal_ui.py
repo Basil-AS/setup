@@ -38,4 +38,36 @@ class TerminalUITest(unittest.TestCase):
     def test_record_field_full_width(self):
         ip="2001:db8:ffff:ffff:ffff:ffff:ffff:ffff"
         self.assertIn(ip,"\n".join(ui.record_field("Adr / DNS",ip,len(ip))))
+    def test_ansi_flag_and_emoji_widths(self):
+        ui.COLOR=True
+        try:
+            flag=ui.format_flag("DE")
+            self.assertEqual(ui.visible_width(flag),2)
+            styled=ui.paint(flag+" DE","1;32")
+            self.assertEqual(ui.visible_width(styled),5)
+            padded=ui.ansi_pad(styled,10)
+            self.assertEqual(ui.visible_width(padded),10)
+            bar=ui.progress_bar(7,10,10,color="36")
+            self.assertEqual(ui.visible_width(bar),10)
+        finally:
+            ui.COLOR=False
+    def test_cards_and_pairs_fit_all_widths(self):
+        for width in (25,46,76,88,112):
+            card=ui.render_card("Платформы",["Google       DE","YouTube      NL"],width=width,summary="DE 2/2")
+            self.assertTrue(all(ui.visible_width(ln)<=width for ln in card),width)
+            if width>=30:
+                self.assertTrue(card[0].startswith("╭─") and card[0].endswith("╮"))
+                self.assertTrue(card[-1].startswith("╰") and card[-1].endswith("╯"))
+                self.assertTrue(all(ui.visible_width(ln)==width for ln in card))
+            pair=ui.render_card_pair(
+                ("Платформы",["Google  DE","Claude  DE"],"1;36",""),
+                ("AI сервисы",["OpenAI  ✓","Anthropic  ✓"],"1;36",""),
+                width=width,
+            )
+            self.assertTrue(all(ui.visible_width(ln)<=width for ln in pair),width)
+            if width>=76:
+                self.assertEqual(pair[0].count("╭─"),2)
+                self.assertTrue(all(ui.visible_width(ln)==width for ln in pair))
+            blk=ui.bar_block(["VPS Audit · IPRegion","DE  Германия"],width=width)
+            self.assertTrue(all(ui.visible_width(ln)<=width for ln in blk),width)
 if __name__=='__main__':unittest.main()
