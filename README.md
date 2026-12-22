@@ -26,10 +26,10 @@
 curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/vps/vps-audit.sh | bash
 ```
 
-Быстрая проверка регионов, AI-сервисов, GeoIP, репутации и CDN (с флагами и маскировкой IP для скриншотов):
+Быстрая проверка регионов, всех 7 методов Google/Gemini/YouTube, AI-сервисов, платформ, GeoIP, репутации и CDN (флаги стран включены по умолчанию, `--mask-ip` скрывает IP для скриншотов):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/vps/vps-audit.sh | bash -s -- --ipregion --emoji --mask-ip
+curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/vps/vps-audit.sh | bash -s -- --ipregion --mask-ip
 ```
 
 ### MTS iPerf — тест скорости до узлов МТС
@@ -46,37 +46,35 @@ curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/iperf-mts.sh | 
 
 > **Рекомендация по безопасности:** вместо `curl | bash` скачайте релизный артефакт из [GitHub Releases](https://github.com/Basil-AS/setup/releases), проверьте контрольную сумму `sha256sum -c SHA256SUMS.txt` и запустите локально.
 
-## Пример вывода (`--ipregion --emoji --mask-ip`)
+## Пример вывода (`--ipregion --mask-ip`)
 
 ```text
 ┃  VPS Audit · IPRegion  v1.0.0
 ┃
 ┃  IPv4  203.0.*.*  AS64496 Example Hosting  реестр 🇩🇪 DE
-┃  IPv6  2001:db8:1::*  AS64496 Example Hosting  реестр 🇩🇪 DE
+┃    выход: Cloudflare · IPinfo · ifconfig.co · ipify
 ┃
-┃   DE   Германия  большинство сервисов
-┃  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━──────  38/42 проверок в норме
+┃   DE   🇩🇪 Германия · Berlin  консенсус сервисов и GeoIP
+┃  ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━──────  регионов: 26 · HTTP/API: 28 · GeoIP: 15/15
 
-╭─ 🌐 Платформы ──────────────────────────╮ ╭─ 🤖 AI сервисы ────────────────────────╮
-│ Сервис            IPv4     IPv6         │ │ Сервис            IPv4     IPv6        │
-│ Google            🇩🇪 DE    🇩🇪 DE        │ │ Gemini Web        ✓        ✓           │
-│ YouTube           🇩🇪 DE    🇩🇪 DE        │ │ Gemini API        ✓        ✓           │
-│ ChatGPT           🇩🇪 DE    🇩🇪 DE        │ │ OpenAI API        ✓        ✓           │
-│ Claude            🇩🇪 DE    🇩🇪 DE        │ │ Anthropic API     ✓        ✓           │
-│ Netflix           🇩🇪 DE    🇩🇪 DE        │ │ DeepSeek API      ✓        ✓           │
-│ Disney+           🇩🇪 DE    🇩🇪 DE        │ │ Perplexity API    ✓        ✓           │
-╰─────────────────────────────────────────╯ ╰────────────────────────────────────────╯
-
-╭─ 🗺️ GeoIP · 🇩🇪 DE 15/15 ───────────────────────────────────────────────────────────╮
-│ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ │
-│ ✅ Все базы GeoIP согласны                                                         │
+╭─ ◈ GOOGLE, GEMINI И YOUTUBE ───────────────────────────────────────────────────────╮
+│ Сервис                IPv4                 Сервис                IPv4              │
+│ Google Accounts       🇩🇪 DE                Gemini API            ✓ ключ 403        │
+│ Google Terms          🇩🇪 DE                Google AI Studio      ✓ HTTP 200        │
+│ Google Search         🇩🇪 DE · Berlin       NotebookLM            ✓ HTTP 200        │
+│ Google Play           🇩🇪 DE                YouTube (JSON)        🇩🇪 DE             │
+│ Google Maps           ✓ HTTP 200           YouTube (HTML)        🇩🇪 DE             │
+│ Gemini RPC (K4WWud)   🇩🇪 DE · Berlin       YouTube Premium       🇩🇪 DE             │
+│ Gemini HTML (Alpha-3) 🇩🇪 DE (DEU)          YouTube No Ads (RU)   ✓                 │
 ╰────────────────────────────────────────────────────────────────────────────────────╯
 
-┃  ⚡ CDN
-┃  Сервис        IPv4     IPv6     Узел
-┃  Cloudflare    🇩🇪 DE    🇩🇪 DE    FRA · FRA
-┃  YouTube       🇩🇪 DE    🇩🇪 DE    fra16s52 · fra16s52
-┃  Netflix       🇩🇪 DE    🇩🇪 DE    c001-fra001 · c001-fra001
+╭─ ◈ БАЗЫ GEOIP И СЕТЕВЫЕ РЕЕСТРЫ · 🇩🇪 DE 15/15 · Berlin ────────────────────────────╮
+│ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ │
+│ ✓ Все базы GeoIP согласны                                                          │
+│ Реестры сетей:                                                                     │
+│ RIPEstat         🇩🇪 DE                                                             │
+│ RDAP             🇩🇪 DE                                                             │
+╰────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
 ## Быстрая установка зависимостей

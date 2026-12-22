@@ -273,24 +273,59 @@ class TestProbes(unittest.TestCase):
         r_ripe=p.classify(q_ripe,4,200,'{"data":{"located_resources":[{"location":"NL"}]}}','')
         self.assertEqual(r_ripe['country'],'NL')
 
+        # Enhanced HTML/Header/API probes (Google SERP, Gemini raw_marker/empty, Disney physical-location,
+        # ChatGPT HTML, Instagram Polaris, Apple TV cookie, Grok x-country-code, Discovery+, Catchplay 400, Gemini API 403)
+        q_serp=probe('google_search','serp_ip_location')
+        r_serp=p.classify(q_serp,4,200,'<span>Berlin, Germany</span> - <a>From your internet address</a>','')
+        self.assertEqual((r_serp['country'],r_serp['city']),('DE','Berlin'))
+        self.assertEqual(p.classify(q_serp,4,200,'<html>enablejs</html>','')['error'],'js_required')
+        r_gem_a3=self.result('gemini','html_alpha3',',2,1,200,"DEU"')
+        self.assertEqual((r_gem_a3['country'],r_gem_a3.get('raw_marker')),('DE','DEU'))
+        self.assertEqual(self.result('gemini','rpc_location',')]}\'\n[["wrb.fr","K4WWud","[[]]"]]')['error'],'google_empty_location')
+        self.assertEqual(p.classify(probe('disney','physical_location_hdr'),4,200,'','physical-location: NL\r\n')['country'],'NL')
+        self.assertEqual(p.classify(probe('chatgpt','html_ssr_country'),4,200,'{"ip":"203.0.113.1","country":"NL"}','')['country'],'NL')
+        self.assertEqual(p.classify(probe('instagram','polaris_country'),4,200,'["PolarisSiteData",[],{"country_code":"NL"}]','')['country'],'NL')
+        self.assertEqual(p.classify(probe('apple_tv','geo_cookie'),4,200,'','set-cookie: geo=NL; path=/\r\n')['country'],'NL')
+        self.assertEqual(p.classify(probe('grok','web_region'),4,200,'','x-country-code: NL\r\n')['country'],'NL')
+        self.assertEqual(p.classify(probe('catchplay','geo'),4,400,'{"code":"100016","message":"The location NL is not allowed."}','')['country'],'NL')
+        self.assertEqual(p.classify(probe('gemini_api','api_http'),4,403,'{"error":{"message":"Permission denied on the service."}}','')['status'],'auth_required')
+
+        # Google Maps Geolocation API (key must never leak into source/effective_url)
+        class FakeMapsHTTP:
+            def request(self, q, fam, bind, proxy, timeout):
+                if 'geolocate' in q.url:
+                    return 200, '{"location":{"lat":52.52,"lng":13.40},"accuracy":1200}', '', None, 10, q.url
+                return 200, '{"results":[{"address_components":[{"long_name":"Berlin","short_name":"Berlin","types":["locality"]},{"long_name":"Germany","short_name":"DE","types":["country"]}]}]}', '', None, 10, q.url
+        maps_recs=p._check_google_maps_geolocation(FakeMapsHTTP(),4,'','',5,'SECRET_TEST_KEY_123')
+        self.assertEqual(len(maps_recs),1)
+        self.assertEqual((maps_recs[0]['country'],maps_recs[0]['city'],maps_recs[0].get('accuracy_m')),('DE','Berlin',1200))
+        self.assertNotIn('SECRET_TEST_KEY_123',json.dumps(maps_recs[0]))
+
     def test_region_dashboard_rendering(self):
         dash_spec=importlib.util.spec_from_file_location('region_dashboard',pathlib.Path(__file__).resolve().parents[1]/'src/region_dashboard.py')
         dash=importlib.util.module_from_spec(dash_spec);dash_spec.loader.exec_module(dash)
         records=[
-            {'service':'google','label':'Google','method':'accounts_region','kind':'service_region','ip_version':4,'country':'DE','status':'country_observed','http_status':200,'transport_family':4,'family_verified':True},
-            {'service':'youtube','label':'YouTube','method':'html_region','kind':'service_region','ip_version':4,'country':'DE','status':'country_observed','http_status':200,'transport_family':4,'family_verified':True},
+            {'service':'ipify','label':'ipify','method':'observed_ip','kind':'egress','ip_version':4,'observed_ip':'203.0.113.42','status':'ip_observed','http_status':200,'transport_family':4,'family_verified':True},
+            {'service':'google','label':'Google Accounts','method':'accounts_region','kind':'service_region','ip_version':4,'country':'DE','status':'marker_observed','http_status':200,'transport_family':4,'family_verified':True},
+            {'service':'gemini','label':'Gemini','method':'rpc_location','kind':'service_region','ip_version':4,'country':'DE','city':'Berlin','status':'marker_observed','http_status':200,'transport_family':4,'family_verified':True},
+            {'service':'youtube','label':'YouTube','method':'sw_data','kind':'service_region','ip_version':4,'country':'DE','status':'marker_observed','http_status':200,'transport_family':4,'family_verified':True},
             {'service':'openai_api','label':'OpenAI API','method':'api_http','kind':'availability','ip_version':4,'country':None,'status':'auth_required','http_status':401,'transport_family':4,'family_verified':True},
-            {'service':'ipinfo','label':'ipinfo.io','method':'explicit_ip','kind':'geoip','ip_version':4,'country':'DE','status':'country_observed','http_status':200,'transport_family':4,'family_verified':True},
-            {'service':'cloudflare_cdn','label':'Cloudflare','method':'speed_meta','kind':'cdn','ip_version':4,'country':None,'edge_country':'DE','iata':'FRA','node':'FRA','status':'node_observed','http_status':200,'transport_family':4,'family_verified':True},
+            {'service':'zdf','label':'ZDF','method':'landing','kind':'availability','ip_version':4,'country':None,'status':'http_reachable','http_status':200,'transport_family':4,'family_verified':True},
+            {'service':'ipinfo','label':'ipinfo.io','method':'explicit_ip','kind':'geoip','ip_version':4,'country':'DE','city':'Berlin','status':'marker_observed','http_status':200,'transport_family':4,'family_verified':True},
+            {'service':'ripe','label':'RIPEstat','method':'explicit_ip','kind':'registry','ip_version':4,'country':'DE','status':'marker_observed','http_status':200,'transport_family':4,'family_verified':True},
+            {'service':'cloudflare_cdn','label':'Cloudflare','method':'speed_meta','kind':'cdn','ip_version':4,'country':None,'edge_country':'DE','iata':'FRA','node':'FRA','status':'marker_observed','http_status':200,'transport_family':4,'family_verified':True},
         ]
         meta={'ipv4':'203.0.113.42','asn_4':'64496','org_4':'Example Hosting','rdap_country_4':'DE'}
         for lang in ('ru','en'):
             for width in (46,88):
-                lines=dash.render_dashboard(records,width=width,color=False,lang=lang,emoji=True,mask_ip=True,requested_families=[4],host_meta=meta,ipregion_mode=True)
+                lines=dash.render_dashboard(records,width=width,color=False,lang=lang,mask_ip=True,requested_families=[4],host_meta=meta,ipregion_mode=True)
                 joined='\n'.join(lines)
                 self.assertIn('203.0.*.*',joined)
                 self.assertNotIn('203.0.113.42',joined)
-                self.assertIn('DE',joined)
+                self.assertIn('🇩🇪 DE',joined)
+                self.assertIn('Berlin',joined)
+                self.assertIn('ZDF',joined)
+                self.assertIn('RIPEstat',joined)
                 self.assertTrue(all(dash.visible_width(ln)<=width for ln in lines),[(dash.visible_width(x),x) for x in lines if dash.visible_width(x)>width])
 
     def test_native_error(self):

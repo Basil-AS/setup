@@ -12,10 +12,10 @@
 curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/vps/vps-audit.sh | bash
 ```
 
-Быстрый режим **IPRegion** (регионы платформ, AI-сервисов, доступность, GeoIP, репутация и CDN — без системных бенчмарков):
+Быстрый режим **IPRegion** (все 7 методов Google/Gemini/YouTube, AI-сервисы, платформы, 15 баз GeoIP + MaxMind, реестры, репутация и CDN; флаги стран включены по умолчанию):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/vps/vps-audit.sh | bash -s -- --ipregion --emoji --mask-ip
+curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/vps/vps-audit.sh | bash -s -- --ipregion --mask-ip
 ```
 
 Полная диагностика сервера с экспортом JSON:
@@ -38,7 +38,7 @@ curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/vps/vps-audit.s
 | `II ■■□□` | `--standard` | Низкая | Система, ядро VPN, расширенный каталог платформ, AI API, GeoIP, CDN |
 | `III ■■■□` | `--full` | Средняя | CPU (`sysbench`), AES/ChaCha (`openssl`), `fio` 128 MiB / 6 с, HTTP download 25 MB / upload 10 MiB, репутация |
 | `IV ■■■■` | `--max` | Повышенная | Длительный CPU/крипто, `fio` 256 MiB / 10 с, download 100 MB / upload 20 MiB, полный каталог (`all`) |
-| `V ◈◈◈◈` | `--ipregion` / `--regions-only` | Сетевая (быстрая) | Только регионы платформ, AI-сервисы, доступность, 15 баз GeoIP + MaxMind, репутация и CDN |
+| `V ◈◈◈◈` | `--ipregion` / `--regions-only` | Сетевая (быстрая) | Только регионы Google/Gemini/YouTube, AI-сервисы, платформы, 15 баз GeoIP + MaxMind, реестры, репутация и CDN |
 
 ## Параметры командной строки
 
@@ -50,11 +50,12 @@ curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/vps/vps-audit.s
 | `-g`, `--group=LIST` | Фильтр групп: `platforms,ai,availability,media,geoip,cdn,reputation` |
 | `-s`, `--service=LIST` | Фильтр конкретных сервисов (например, `google,youtube,netflix,disney`) |
 | `--list-services` | Вывести список доступных групп и сервисов |
-| `--emoji` | Отображать флаги стран (`🇩🇪 DE`) и иконки секций |
+| `--flags` / `--no-flags` (`--emoji` / `--no-emoji`) | Флаги стран (`🇩🇪 DE`) включены по умолчанию; `--no-flags` отключает их |
 | `--mask-ip` | Маскировать IP-адреса в терминальном выводе (`203.0.*.*`, `2001:db8:1::*`) |
-| `--geoip-breakdown` | Показать полную разбивку по всем 15 базам GeoIP вместо сводки расхождений |
-| `--no-attention` | Скрыть карточку «Внимание» |
-| `--youtube-lang=CODE` | Язык для проверки YouTube (`ru`, `en`, ...) |
+| `--geoip-breakdown` | Показать полную разбивку по всем 15 базам GeoIP и городам |
+| `--no-attention` | Скрыть карточку «Расхождения и замечания» |
+| `--youtube-lang=CODE` | Язык для проверки YouTube No Ads (`ru`, `en`, ...) |
+| `--google-maps-key=KEY` (или `GOOGLE_MAPS_API_KEY`) | Опциональный ключ для Google Maps Geolocation API + обратного геокодирования (ключ не сохраняется в вывод/JSON) |
 | `-t`, `--timeout=SEC` | Индивидуальный HTTP-таймаут на запрос (по умолчанию 8 с) |
 | `--ipv4`, `--ipv6` | Ограничить проверки одним семейством IP |
 | `--interface=IFACE_OR_IP` | Явный исходящий интерфейс или локальный IP |

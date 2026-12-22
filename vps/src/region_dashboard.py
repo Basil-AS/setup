@@ -1,7 +1,6 @@
-"""2026 IPRegion & Service Diagnostics Card Dashboard for VPS Audit."""
+"""VPS Audit 2026 — Own-Style Full-Catalog Diagnostics & Region Dashboard."""
 import ipaddress
 import json
-import os
 import sys
 from collections import Counter, defaultdict
 
@@ -54,17 +53,23 @@ _NAMES_EN = {
     "ZA": "South Africa", "EG": "Egypt",
 }
 
-PLATFORM_ORDER = [
-    ("google", "Google"), ("youtube", "YouTube"), ("twitch", "Twitch"),
-    ("chatgpt", "ChatGPT"), ("claude", "Claude"), ("gemini", "Gemini"),
-    ("netflix", "Netflix"), ("spotify", "Spotify"), ("reddit", "Reddit"),
-    ("disney", "Disney+"), ("tiktok", "TikTok"), ("apple", "Apple"),
-    ("steam", "Steam"), ("microsoft", "Microsoft"), ("bing", "Bing"),
-    ("ookla", "Ookla"), ("jetbrains", "JetBrains"), ("playstation", "PlayStation"),
-    ("primevideo", "Prime Video"), ("deezer", "Deezer"), ("max", "HBO Max"),
+GOOGLE_SERVICES = {
+    "google", "google_terms", "google_search", "google_play", "google_maps",
+    "gemini", "gemini_web_support", "gemini_api_support", "gemini_api",
+    "aistudio", "notebooklm",
+    "youtube", "youtube_premium", "youtube_noads", "youtube_music",
+    "gmail", "google_drive", "google_news", "google_shopping", "google_translate",
+}
+
+AI_WEB_ORDER = [
+    ("chatgpt", "ChatGPT"), ("claude", "Claude"), ("sora", "Sora"),
+    ("grok", "Grok"), ("copilot", "Copilot"), ("perplexity", "Perplexity"),
+    ("deepseek", "DeepSeek"), ("mistral", "Le Chat"), ("qwen", "Qwen"),
+    ("qwen_web", "Qwen Web"), ("huggingface", "Hugging Face"), ("poe", "Poe"),
+    ("meta_ai", "Meta AI"), ("kimi", "Kimi"), ("glm", "GLM"),
+    ("minimax", "MiniMax"), ("doubao", "Doubao"),
 ]
-AI_ORDER = [
-    ("gemini_web_support", "Gemini Web"), ("gemini_api_support", "Gemini API"),
+AI_API_ORDER = [
     ("openai_api", "OpenAI API"), ("anthropic_api", "Anthropic API"),
     ("grok_api", "Grok API"), ("deepseek_api", "DeepSeek API"),
     ("mistral_api", "Mistral API"), ("perplexity_api", "Perplexity API"),
@@ -74,25 +79,22 @@ AI_ORDER = [
     ("minimax_api", "MiniMax API"), ("minimax_cn", "MiniMax CN API"),
     ("doubao_api", "Doubao API"), ("siliconflow_api", "SiliconFlow API"),
 ]
-AVAILABILITY_ORDER = [
-    ("youtube_premium", "YouTube Premium"),
-    ("youtube_noads", "YouTube No Ads"),
-    ("google_search", "Google Search"),
-    ("spotify_signup", "Spotify Signup"),
-    ("disney", "Disney+"),
-    ("reddit_guest", "Reddit Guest"),
-    ("aistudio", "Google AI Studio"),
-    ("notebooklm", "NotebookLM"),
+AI_ALL_SET = {s for s, _ in AI_WEB_ORDER + AI_API_ORDER}
+
+CORE_PLATFORM_ORDER = [
+    ("netflix", "Netflix"), ("spotify", "Spotify"), ("spotify_signup", "Spotify Signup"),
+    ("disney", "Disney+"), ("twitch", "Twitch"), ("primevideo", "Prime Video"),
+    ("max", "HBO Max"), ("apple", "Apple"), ("apple_tv", "Apple TV"),
+    ("paramount", "Paramount+"), ("deezer", "Deezer"), ("discovery", "Discovery+"),
+    ("bilibili", "Bilibili"), ("tiktok", "TikTok"), ("instagram", "Instagram"),
+    ("facebook", "Facebook"), ("x", "X"), ("telegram", "Telegram Web"),
+    ("discord", "Discord"), ("reddit", "Reddit"), ("reddit_guest", "Reddit Guest"),
+    ("steam", "Steam"), ("playstation", "PlayStation"), ("microsoft", "Microsoft"),
+    ("bing", "Bing"), ("github", "GitHub"), ("jetbrains", "JetBrains"),
+    ("ookla", "Ookla"), ("amazon", "Amazon"),
 ]
-MEDIA_EXT_ORDER = [
-    ("bilibili", "Bilibili"), ("iqiyi", "iQIYI"), ("sling", "Sling TV"),
-    ("francetv", "France TV"), ("tvb", "TVBAnywhere"), ("sbs", "SBS on Demand"),
-    ("nhk", "NHK+"), ("fubo", "Fubo"), ("hotstar", "JioHotstar"),
-    ("zee5", "ZEE5"), ("eurosport", "Eurosport"), ("youtube_music", "YouTube Music"),
-    ("dazn", "DAZN"), ("abema", "ABEMA"), ("paramount", "Paramount+"),
-    ("discovery", "Discovery+"), ("sonyliv", "SonyLIV"), ("rakuten", "Rakuten TV"),
-    ("skyshowtime", "SkyShowtime"), ("catchplay", "Catchplay+"), ("mytv", "myTV SUPER"),
-]
+CORE_PLATFORM_SET = {s for s, _ in CORE_PLATFORM_ORDER}
+
 GEOIP_ORDER = [
     ("maxmind", "MaxMind"), ("ipinfo", "ipinfo.io"), ("cloudflare_geo", "Cloudflare"),
     ("ipregistry", "ipregistry.co"), ("ipapi_co", "ipapi.co"), ("ifconfig_geo", "ifconfig.co"),
@@ -100,11 +102,18 @@ GEOIP_ORDER = [
     ("geojs", "geojs.io"), ("ipbase", "ipbase.com"), ("ipquery", "ipquery.io"),
     ("ipwho", "ipwho.is"), ("ipapi_demo", "ip-api.com"), ("ipapi_is", "ipapi.is"),
 ]
-CDN_ORDER = [
-    ("cloudflare_cdn", "Cloudflare"),
-    ("youtube_cdn", "YouTube"),
-    ("netflix_cdn", "Netflix"),
+REGISTRY_ORDER = [
+    ("ripe", "RIPEstat"), ("rdap", "RDAP"),
 ]
+CDN_ORDER = [
+    ("cloudflare_cdn", "Cloudflare CDN"),
+    ("youtube_cdn", "YouTube CDN"),
+    ("netflix_cdn", "Netflix CDN"),
+]
+EGRESS_LABELS = {
+    "ipify": "ipify", "cloudflare_exit": "Cloudflare",
+    "ifconfig": "ifconfig.co", "ipinfo_exit": "IPinfo",
+}
 
 def mask_ip_addr(addr):
     if not addr:
@@ -118,121 +127,153 @@ def mask_ip_addr(addr):
         return f"{parts[0]}.{parts[1]}.*.*"
     parts = ip.exploded.split(":")
     short = [p.lstrip("0") or "0" for p in parts[:3]]
-    return ":".join(short) + "::"
+    return ":".join(short) + "::*"
 
 def _cname(code, lang):
     if not code:
         return ""
     return _NAMES_RU.get(code, _NAMES_EN.get(code, code)) if lang == "ru" else _NAMES_EN.get(code, code)
 
-def _cc_label(code, emoji):
+def _cc_label(code, flags):
     if not code:
         return "?"
-    if emoji:
+    if flags:
         fl = format_flag(code)
         if fl:
-            return fl + " " + code
+            return f"{fl} {code}"
     return code
 
-def _group_icon(key, emoji):
-    if not emoji:
-        return ""
-    return {
-        "attention": "🚨 ", "platforms": "📱 ", "ai": "🤖 ",
-        "availability": "🔓 ", "geoip": "🌍 ", "cdn": "📡 ",
-        "media": "🎬 ", "reputation": "🛡️ ",
-    }.get(key, "")
-
-def _platform_cell(rows, verdict_set, emoji):
+def _split_two_columns(rows, inner_width, header_line=None, gap=3):
     if not rows:
-        return paint("?", "90"), None, "missing"
-    own = sorted({r["country"] for r in rows if r["kind"] == "service_region" and r.get("country")})
-    market = sorted({r["country"] for r in rows if r["kind"] == "storefront_region" and r.get("country")})
-    edge = sorted({r["country"] for r in rows if r["kind"] == "service_edge_geo" and r.get("country")})
-    if own:
-        if len(own) == 1:
-            cc = own[0]
-            col = "1" if (not verdict_set or cc in verdict_set) else "1;33"
-            return paint(_cc_label(cc, emoji), col), cc, ("ok" if not verdict_set or cc in verdict_set else "diff")
-        return paint("/".join(own), "1;33"), "/".join(own), "conflict"
-    if market:
-        cc = market[0]
-        return paint("○ " + cc, "36"), cc, "storefront"
-    if edge:
-        cc = edge[0]
-        return paint("○ " + cc, "36"), cc, "edge"
-    if any(r.get("unrecognized_region") == "ZZ" for r in rows):
-        return paint("ZZ", "1;33"), "ZZ", "google_zz"
-    if any(r.get("error") == "ip_blocked" or r.get("status") == "ip_blocked" for r in rows):
-        return paint("⊘", "1;31"), None, "ip_blocked"
-    if all(r.get("no_ipv6") for r in rows if r["kind"] == "service_region"):
-        return paint("-", "90"), None, "no_ipv6"
-    if any(r.get("error") == "challenge" for r in rows):
-        return paint("?", "33"), None, "challenge"
-    return paint("?", "90"), None, "unknown"
-
-def _ai_cell(rows):
-    if not rows:
-        return paint("?", "90"), "unknown"
-    avail = [r for r in rows if r["kind"] == "availability"]
-    if not avail:
-        return paint("?", "90"), "unknown"
-    statuses = {r.get("status") for r in avail}
-    if any(r.get("feature_verified") for r in avail) or "auth_required" in statuses or "http_reachable" in statuses:
-        return paint("✓", "1;32"), "ok"
-    if "region_rejected" in statuses:
-        return paint("✕", "1;31"), "region_blocked"
-    if "ip_blocked" in statuses:
-        return paint("⊘", "1;31"), "ip_blocked"
-    if all(r.get("no_ipv6") for r in avail):
-        return paint("-", "90"), "no_ipv6"
-    return paint("?", "90"), "unknown"
-
-def _avail_cell(service, rows):
-    if not rows:
-        return paint("?", "90"), "unknown"
-    avail = [r for r in rows if r["kind"] == "availability"]
-    if not avail:
-        return paint("?", "90"), "unknown"
-    # Prefer dedicated functional parsers over generic landing pages
-    dedicated = [r for r in avail if r.get("method") in ("innertube_browse", "watch_ads", "signup_access", "bamgrid_access", "search_http", "official_regions")]
-    target = dedicated or avail
-    statuses = {r.get("status") for r in target}
-    if any(r.get("feature_verified") for r in target):
-        return paint("✓", "1;32"), "ok"
-    if "region_rejected" in statuses:
-        reason = "video_ads" if any(r.get("error") == "video_ads" for r in target) else "region_blocked"
-        return paint("✕", "1;31"), reason
-    if "ip_blocked" in statuses:
-        return paint("⊘", "1;31"), "ip_blocked"
-    if "auth_required" in statuses:
-        return paint("○", "36"), "auth_required"
-    if "http_reachable" in statuses:
-        return paint("✓", "1;32"), "ok"
-    if all(r.get("no_ipv6") for r in target):
-        return paint("-", "90"), "no_ipv6"
-    return paint("?", "90"), "unknown"
-
-def _split_two_columns(items, inner_width, col_header, gap=2):
-    """Render a list of pre-formatted lines into 2 side-by-side halves if wide enough."""
-    if not items:
         return []
-    if inner_width < 66 or len(items) < 3:
-        return ([col_header] if col_header else []) + items
-    half = (len(items) + 1) // 2
-    left = items[:half]
-    right = items[half:]
+    max_w = max(visible_width(r) for r in rows)
+    if header_line:
+        max_w = max(max_w, visible_width(header_line))
+    if inner_width < max_w * 2 + gap or len(rows) < 2:
+        return ([header_line] + rows) if header_line else list(rows)
     col_w = (inner_width - gap) // 2
+    mid = (len(rows) + 1) // 2
+    left = rows[:mid]
+    right = rows[mid:]
     out = []
-    if col_header:
-        out.append(ansi_pad(col_header, col_w) + (" " * gap) + col_header)
-    for i in range(half):
+    if header_line:
+        out.append(ansi_pad(header_line, col_w) + (" " * gap) + header_line)
+    for i in range(mid):
         l_row = ansi_pad(left[i], col_w)
         r_row = right[i] if i < len(right) else ""
         out.append(l_row + (" " * gap) + r_row if r_row else l_row.rstrip())
     return out
 
-def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, emoji=False,
+def _avail_tag(avail_rows, lang):
+    if not avail_rows:
+        return "", None, ""
+    states = {r.get("status") for r in avail_rows}
+    errs = {r.get("error") for r in avail_rows if r.get("error")}
+    codes = sorted({r.get("http_status") for r in avail_rows if r.get("http_status")})
+    t = (lambda ru, en: ru if lang == "ru" else en)
+    if "region_rejected" in states:
+        if "video_ads" in errs:
+            return paint("✕ " + t("реклама", "ads"), "1;31"), "region_rejected", t("есть реклама", "video ads shown")
+        return paint("✕ " + t("регион", "region"), "1;31"), "region_rejected", t("ограничено по региону", "region restricted")
+    if "ip_blocked" in states:
+        return paint("⊘ " + t("блок IP", "IP block"), "1;31"), "ip_blocked", t("заблокировано по IP", "blocked by IP")
+    if any(r.get("feature_verified") for r in avail_rows):
+        return paint("✓", "1;32"), "ok", ""
+    if "auth_required" in states:
+        c_str = f" {codes[0]}" if codes else ""
+        return paint("✓ " + t("ключ", "auth") + c_str, "1;32"), "ok", ""
+    if "http_reachable" in states:
+        c_str = str(codes[0]) if codes else "200"
+        return paint(f"✓ HTTP {c_str}", "32"), "ok", ""
+    if "challenge" in errs:
+        return paint("⚡ " + t("защита", "challenge"), "1;33"), "challenge", t("антибот / капча", "challenge / captcha")
+    if any(r.get("no_ipv6") for r in avail_rows):
+        return paint("— no v6", "90"), "no_ipv6", t("нет IPv6", "no IPv6")
+    if codes:
+        return paint(f"— HTTP {codes[0]}", "33"), "http_err", f"HTTP {codes[0]}"
+    return paint("—", "90"), "unknown", ""
+
+def _service_cell(rows, verdict_set, flags, lang, show_city=False):
+    """Render combined region + HTTP/HTML availability cell for a service/family."""
+    if not rows:
+        return paint("—", "90"), "unknown", ""
+    t = (lambda ru, en: ru if lang == "ru" else en)
+    own = sorted({r["country"] for r in rows if r["kind"] == "service_region" and r.get("country")})
+    cities = sorted({r["city"] for r in rows if r["kind"] == "service_region" and r.get("city")})
+    raw_markers = sorted({r["raw_marker"] for r in rows if r.get("raw_marker")})
+    shop = sorted({r["country"] for r in rows if r["kind"] == "storefront_region" and r.get("country")})
+    edge = sorted({r["country"] for r in rows if r["kind"] == "service_edge_geo" and r.get("country")})
+    avail = [r for r in rows if r["kind"] == "availability"]
+    errs = {r.get("error") for r in rows if r.get("error")}
+    zz = any(r.get("unrecognized_region") == "ZZ" for r in rows)
+    suffix = "*" if any(not r.get("family_verified", True) for r in rows) else ""
+
+    avail_txt, avail_kind, avail_reason = _avail_tag(avail, lang)
+
+    if own:
+        cc = own[0] if len(own) == 1 else "/".join(own[:2])
+        col = "1;32" if (not verdict_set or (len(own) == 1 and own[0] in verdict_set)) else "1;33"
+        base = paint(_cc_label(own[0], flags) if len(own) == 1 else cc, col) + suffix
+        if show_city and cities:
+            base += paint(f" · {cities[0]}", "90")
+        elif raw_markers:
+            base += paint(f" ({raw_markers[0]})", "90")
+        if "region_rejected_location" in errs or avail_kind == "region_rejected":
+            return f"{base} · " + paint("✕ " + t("регион", "region"), "1;31"), "region_rejected", t("ограничено по региону", "region restricted")
+        if avail_kind == "ip_blocked":
+            return f"{base} · " + paint("⊘ " + t("блок IP", "IP block"), "1;31"), "ip_blocked", t("заблокировано по IP", "blocked by IP")
+        if len(own) > 1:
+            return base, "diff", t("противоречивые маркеры", "conflicting markers")
+        if verdict_set and own[0] not in verdict_set:
+            return base, "diff", t("другая страна", "different country")
+        return base, "ok", ""
+
+    if zz:
+        zz_txt = paint("ZZ", "1;33") + suffix
+        if avail_txt and avail_kind in ("ok", "region_rejected", "ip_blocked"):
+            return f"{zz_txt} · {avail_txt}", "zz", t("регион не определён (ZZ)", "unrecognized region (ZZ)")
+        return zz_txt, "zz", t("регион не определён (ZZ)", "unrecognized region (ZZ)")
+
+    if shop:
+        cc = shop[0]
+        base = paint("○ " + _cc_label(cc, flags), "36") + paint(" [shop]", "90") + suffix
+        if avail_kind in ("region_rejected", "ip_blocked"):
+            return f"{base} · {avail_txt}", avail_kind, avail_reason
+        return base, "ok" if (not verdict_set or cc in verdict_set) else "diff", "" if (not verdict_set or cc in verdict_set) else t("другая страна (витрина)", "different storefront")
+
+    if edge:
+        cc = edge[0]
+        base = paint("○ " + _cc_label(cc, flags), "36") + paint(" [edge]", "90") + suffix
+        if avail_txt and avail_kind in ("region_rejected", "ip_blocked", "ok"):
+            return f"{base} · {avail_txt}", avail_kind, avail_reason
+        return base, "ok" if (not verdict_set or cc in verdict_set) else "diff", "" if (not verdict_set or cc in verdict_set) else t("другая страна (edge)", "different edge country")
+
+    if "ip_blocked" in errs:
+        return paint("⊘ " + t("блок IP", "IP block"), "1;31") + suffix, "ip_blocked", t("заблокировано по IP", "blocked by IP")
+
+    if avail_txt:
+        return avail_txt + suffix, avail_kind, avail_reason
+
+    if "google_empty_location" in errs:
+        return paint("— " + t("пусто", "empty"), "90"), "unknown", ""
+    if "js_required" in errs:
+        return paint("— JS", "90"), "unknown", ""
+    if "challenge" in errs:
+        return paint("⚡ " + t("защита", "challenge"), "1;33"), "challenge", t("антибот / капча", "challenge / captcha")
+    if any(r.get("no_ipv6") for r in rows):
+        return paint("— no v6", "90"), "no_ipv6", t("нет IPv6", "no IPv6")
+    codes = sorted({r.get("http_status") for r in rows if r.get("http_status")})
+    if codes:
+        return paint(f"— HTTP {codes[0]}", "33"), "http_err", f"HTTP {codes[0]}"
+    return paint("?", "90"), "unknown", ""
+
+def _method_cell(rows, verdict_set, flags, lang, show_city=False):
+    """Render a single specific method (e.g., Gemini RPC vs Gemini HTML Alpha-3)."""
+    if not rows:
+        return paint("—", "90"), "unknown", ""
+    return _service_cell(rows, verdict_set, flags, lang, show_city=show_city)
+
+def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, emoji=True,
                      mask_ip=False, geoip_breakdown=False, show_attention=True,
                      requested_families=(4, 6), host_meta=None, yt_lang="ru", ipregion_mode=False):
     globals()["COLOR"] = bool(color)
@@ -246,6 +287,7 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
     def t(ru, en):
         return ru if lang == "ru" else en
 
+    flags = bool(emoji)
     host_meta = host_meta or {}
     view_fams = list(requested_families)
     notes_top = []
@@ -259,8 +301,10 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
             notes_top.append(paint(t("IPv4: нет HTTP-ответов.", "IPv4: no HTTP responses."), "33"))
 
     by_svc_fam = defaultdict(lambda: defaultdict(list))
-    exits_by_fam = defaultdict(set)
-    reg_country = {}
+    by_svc_meth_fam = defaultdict(lambda: defaultdict(list))
+    svc_labels = {}
+    exits_by_fam = defaultdict(lambda: defaultdict(list))
+    reg_rows = defaultdict(lambda: defaultdict(list))
     geo_rows = defaultdict(lambda: defaultdict(list))
     cdn_rows = defaultdict(lambda: defaultdict(list))
     rep_rows = defaultdict(list)
@@ -269,12 +313,16 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
     for r in records:
         fam = r.get("ip_version")
         svc = r.get("service")
+        meth = r.get("method")
         kind = r.get("kind")
+        if svc and r.get("label"):
+            svc_labels.setdefault(svc, r["label"])
         by_svc_fam[svc][fam].append(r)
+        by_svc_meth_fam[(svc, meth)][fam].append(r)
         if kind == "egress" and r.get("status") == "ip_observed" and r.get("observed_ip"):
-            exits_by_fam[fam].add(r["observed_ip"])
-        elif kind == "registry" and r.get("country") and fam not in reg_country:
-            reg_country[fam] = r["country"]
+            exits_by_fam[fam][r["observed_ip"]].append(EGRESS_LABELS.get(svc, r.get("label") or svc))
+        elif kind == "registry":
+            reg_rows[svc][fam].append(r)
         elif kind == "geoip":
             geo_rows[svc][fam].append(r)
         elif kind == "cdn":
@@ -284,151 +332,172 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
         for k, v in (r.get("ip_traits") or {}).items():
             traits_by_fam[fam][k].add(v)
 
-    # 1. Weighted Consensus Verdict (Platforms + GeoIP equal group weight)
+    # 1. Weighted Consensus Verdict (Own service markers + GeoIP equal group weight)
     plat_votes = Counter()
     geo_votes = Counter()
-    plat_ids = {s for s, _ in PLATFORM_ORDER}
-    geo_ids = {s for s, _ in GEOIP_ORDER}
-    for svc in plat_ids:
+    for svc, fams in by_svc_fam.items():
+        if svc in geo_rows or svc in reg_rows or svc in cdn_rows:
+            continue
         for fam in view_fams:
-            countries = {r["country"] for r in by_svc_fam[svc].get(fam, []) if r["kind"] == "service_region" and r.get("country")}
-            if len(countries) == 1:
-                plat_votes[next(iter(countries))] += 1
-    for svc in geo_ids:
+            ccs = sorted({r["country"] for r in fams.get(fam, []) if r["kind"] == "service_region" and r.get("country")})
+            if len(ccs) == 1:
+                plat_votes[ccs[0]] += 1
+    for svc, fams in geo_rows.items():
         for fam in view_fams:
-            countries = {r["country"] for r in geo_rows[svc].get(fam, []) if r.get("country")}
-            if len(countries) == 1:
-                geo_votes[next(iter(countries))] += 1
+            ccs = sorted({r["country"] for r in fams.get(fam, []) if r.get("country")})
+            if len(ccs) == 1:
+                geo_votes[ccs[0]] += 1
 
-    weights = Counter()
-    p_tot = sum(plat_votes.values())
-    g_tot = sum(geo_votes.values())
-    if p_tot and g_tot:
-        for cc, cnt in plat_votes.items():
-            weights[cc] += cnt * g_tot
-        for cc, cnt in geo_votes.items():
-            weights[cc] += cnt * p_tot
-    elif p_tot:
-        weights.update(plat_votes)
-    elif g_tot:
-        weights.update(geo_votes)
+    scores = defaultdict(float)
+    ptot = sum(plat_votes.values()) or 1
+    gtot = sum(geo_votes.values()) or 1
+    for cc, cnt in plat_votes.items():
+        scores[cc] += cnt / ptot
+    for cc, cnt in geo_votes.items():
+        scores[cc] += cnt / gtot
 
     verdict = ""
     tied = []
-    if weights:
-        top_w = max(weights.values())
-        leaders = sorted(cc for cc, w in weights.items() if w == top_w)
+    if scores:
+        top_score = max(scores.values())
+        leaders = sorted([cc for cc, sc in scores.items() if abs(sc - top_score) < 1e-6])
         if len(leaders) == 1:
             verdict = leaders[0]
         else:
             tied = leaders
     verdict_set = {verdict} if verdict else set(tied)
 
-    # 2. Build Platforms, AI, Availability, GeoIP, Attention & Health metrics
-    cell_w = 8 if emoji else 6
-    name_w = 17 if width >= 76 else max(12, min(20, width - 8 - cell_w * len(view_fams)))
-    if len(view_fams) == 1:
-        name_w = max(name_w, 19 if width >= 76 else 14)
+    inner = max(20, width - 4)
+    cell_w = 18 if len(view_fams) == 1 else (14 if width >= 84 else 11)
+    name_w = 21 if width >= 80 else 16
 
     def _hdr_line(nw, cw):
-        line = ansi_pad(paint(t("Сервис", "Service"), "90"), nw)
+        return ansi_pad(paint(t("Сервис", "Service"), "90"), nw) + "".join(
+            ansi_pad(paint(f"IPv{f}", "90"), cw) for f in view_fams
+        ).rstrip()
+
+    attention_items = []
+    regions_ok = 0
+    http_ok = 0
+    total_tracked = 0
+
+    def _track(lbl, fam, cell_txt, kind, reason):
+        nonlocal regions_ok, http_ok, total_tracked
+        if kind == "unknown":
+            return
+        total_tracked += 1
+        if kind == "ok":
+            if "HTTP" in strip_ansi(cell_txt) or "ключ" in strip_ansi(cell_txt) or "auth" in strip_ansi(cell_txt):
+                http_ok += 1
+            else:
+                regions_ok += 1
+        elif kind in ("zz", "region_rejected", "ip_blocked", "diff", "no_ipv6") and reason:
+            sev = {"region_rejected": 0, "ip_blocked": 1, "zz": 2, "diff": 3, "no_ipv6": 4}.get(kind, 5)
+            attention_items.append((lbl, fam, cell_txt, reason, sev))
+
+    # 2. Build Google / Gemini / YouTube detailed card
+    google_lines = []
+    g_nw = 22 if width >= 78 else 17
+    g_cw = 20 if len(view_fams) == 1 and width >= 76 else (15 if width >= 84 else 12)
+
+    def _add_google_row(label, fam_getter, show_city=False):
+        any_present = any(fam_getter(f) for f in view_fams)
+        if not any_present:
+            return
+        row_str = ansi_pad(label, g_nw)
         for fam in view_fams:
-            line += ansi_pad(paint(f"IPv{fam}", "90"), cw)
-        return line.rstrip()
+            rs = fam_getter(fam)
+            cell_txt, kind, reason = _method_cell(rs, verdict_set, flags, lang, show_city=show_city)
+            row_str += ansi_pad(cell_txt, g_cw)
+            _track(label, fam, cell_txt, kind, reason)
+        google_lines.append(row_str.rstrip())
 
-    attention_items = []  # (service_label, fam, cell_text, reason_text, severity)
-    checks_total = 0
-    checks_normal = 0
-
-    # Platforms lines
-    plat_lines = []
-    for svc, label in PLATFORM_ORDER:
-        if svc not in by_svc_fam:
-            continue
-        row_str = ansi_pad(label, name_w)
-        any_bad = False
-        svc_counted = False
+    _add_google_row("Google Accounts", lambda f: by_svc_meth_fam[("google", "accounts_region")].get(f, []))
+    _add_google_row("Google Terms", lambda f: by_svc_meth_fam[("google_terms", "country_version")].get(f, []))
+    _add_google_row("Google Search", lambda f: by_svc_fam["google_search"].get(f, []), show_city=True)
+    _add_google_row("Google Play", lambda f: by_svc_meth_fam[("google_play", "footer")].get(f, []))
+    _add_google_row("Google Maps", lambda f: by_svc_fam["google_maps"].get(f, []), show_city=True)
+    _add_google_row("Gemini RPC (K4WWud)", lambda f: by_svc_meth_fam[("gemini", "rpc_location")].get(f, []), show_city=True)
+    _add_google_row("Gemini HTML (Alpha-3)", lambda f: by_svc_meth_fam[("gemini", "html_alpha3")].get(f, []) + by_svc_meth_fam[("gemini", "web")].get(f, []))
+    if "gemini_web_support" in by_svc_fam or "gemini_api_support" in by_svc_fam:
+        row_str = ansi_pad(t("Gemini списки", "Gemini Lists"), g_nw)
         for fam in view_fams:
-            cell_txt, val, state = _platform_cell(by_svc_fam[svc].get(fam, []), verdict_set, emoji)
-            row_str += ansi_pad(cell_txt, cell_w)
-            if state != "no_ipv6":
-                svc_counted = True
-            if state in ("diff", "conflict"):
-                any_bad = True
-                attention_items.append((label, fam, cell_txt, t("другая страна", "different country"), 0))
-            elif state == "google_zz":
-                any_bad = True
-                attention_items.append((label, fam, cell_txt, t("регион не определён (ZZ)", "unrecognized region (ZZ)"), 0))
-            elif state in ("unknown", "challenge", "missing"):
-                any_bad = True
-                why = t("капча / защита", "challenge") if state == "challenge" else t("нет маркера региона", "no region marker")
-                attention_items.append((label, fam, cell_txt, why, 1))
-        plat_lines.append(row_str.rstrip())
-        if svc_counted:
-            checks_total += 1
-            if not any_bad:
-                checks_normal += 1
+            w_rs = by_svc_fam["gemini_web_support"].get(fam, [])
+            a_rs = by_svc_fam["gemini_api_support"].get(fam, [])
+            parts = []
+            if w_rs:
+                ok_w = any(r.get("feature_verified") for r in w_rs)
+                parts.append(paint("Web ✓" if ok_w else "Web ✕", "1;32" if ok_w else "1;31"))
+            if a_rs:
+                ok_a = any(r.get("feature_verified") for r in a_rs)
+                parts.append(paint("API ✓" if ok_a else "API ✕", "1;32" if ok_a else "1;31"))
+            row_str += ansi_pad(" · ".join(parts) if parts else paint("—", "90"), g_cw)
+        google_lines.append(row_str.rstrip())
+    _add_google_row("Gemini API", lambda f: by_svc_fam["gemini_api"].get(f, []))
+    _add_google_row("Google AI Studio", lambda f: by_svc_fam["aistudio"].get(f, []))
+    _add_google_row("NotebookLM", lambda f: by_svc_fam["notebooklm"].get(f, []))
+    _add_google_row("YouTube (JSON)", lambda f: by_svc_meth_fam[("youtube", "sw_data")].get(f, []))
+    _add_google_row("YouTube (HTML)", lambda f: by_svc_meth_fam[("youtube", "html_region")].get(f, []))
+    _add_google_row("YouTube Premium", lambda f: by_svc_fam["youtube_premium"].get(f, []))
+    _add_google_row(f"YouTube No Ads ({yt_lang.upper()})", lambda f: by_svc_fam["youtube_noads"].get(f, []))
+    _add_google_row("YouTube Music", lambda f: by_svc_fam["youtube_music"].get(f, []))
+    for extra_g, extra_lbl in (
+        ("gmail", "Gmail"), ("google_drive", "Google Drive"), ("google_news", "Google News"),
+        ("google_shopping", "Google Shopping"), ("google_translate", "Google Translate"),
+    ):
+        _add_google_row(extra_lbl, lambda f, s=extra_g: by_svc_fam[s].get(f, []))
 
-    # AI lines
+    # 3. Build AI Web + AI API card
     ai_lines = []
-    for svc, label in AI_ORDER:
-        rows_for_svc = by_svc_fam.get(svc)
-        # Fallback: if gemini_web_support wasn't emitted (e.g. offline fixture), use gemini/web
-        if not rows_for_svc and svc == "gemini_web_support" and "gemini" in by_svc_fam:
-            rows_for_svc = {f: [r for r in rs if r["kind"] == "availability"] for f, rs in by_svc_fam["gemini"].items()}
-        if not rows_for_svc and svc == "gemini_api_support" and "gemini_api" in by_svc_fam:
-            rows_for_svc = by_svc_fam["gemini_api"]
-        if not rows_for_svc or not any(rows_for_svc.values()):
-            continue
-        row_str = ansi_pad(label, name_w)
-        any_bad = False
-        svc_counted = False
-        for fam in view_fams:
-            cell_txt, state = _ai_cell(rows_for_svc.get(fam, []))
-            row_str += ansi_pad(cell_txt, cell_w)
-            if state != "no_ipv6":
-                svc_counted = True
-            if state in ("region_blocked", "ip_blocked", "unknown"):
-                any_bad = True
-                if state == "unknown":
-                    attention_items.append((label, fam, cell_txt, t("нет ответа API", "no API response"), 1))
-        ai_lines.append(row_str.rstrip())
-        if svc_counted:
-            checks_total += 1
-            if not any_bad:
-                checks_normal += 1
-
-    # Availability lines
-    avail_lines = []
-    avail_nw = 19 if width >= 76 else max(14, width - 8 - cell_w * len(view_fams))
-    for svc, label in AVAILABILITY_ORDER:
+    for svc, label in AI_WEB_ORDER + AI_API_ORDER:
         if svc not in by_svc_fam:
             continue
-        disp_label = f"{label} {yt_lang.upper()}" if svc == "youtube_noads" else label
-        row_str = ansi_pad(disp_label, avail_nw)
-        any_bad = False
-        svc_counted = False
+        row_str = ansi_pad(label, name_w)
         for fam in view_fams:
-            cell_txt, state = _avail_cell(svc, by_svc_fam[svc].get(fam, []))
+            cell_txt, kind, reason = _service_cell(by_svc_fam[svc].get(fam, []), verdict_set, flags, lang)
             row_str += ansi_pad(cell_txt, cell_w)
-            if state not in ("no_ipv6", "video_ads"):
-                svc_counted = True
-            if state in ("region_blocked", "ip_blocked", "unknown"):
-                any_bad = True
-        avail_lines.append(row_str.rstrip())
-        if svc_counted:
-            checks_total += 1
-            if not any_bad:
-                checks_normal += 1
+            _track(label, fam, cell_txt, kind, reason)
+        ai_lines.append(row_str.rstrip())
 
-    # GeoIP consensus & deviations
+    # 4. Build Core Platforms + ALL remaining services dynamically (zero lost services!)
+    core_lines = []
+    seen_rendered = set(GOOGLE_SERVICES) | AI_ALL_SET | set(geo_rows) | set(reg_rows) | set(cdn_rows) | set(EGRESS_LABELS) | {"netcoffee", "ipnet", "ipquery"}
+    for svc, label in CORE_PLATFORM_ORDER:
+        if svc not in by_svc_fam:
+            continue
+        seen_rendered.add(svc)
+        row_str = ansi_pad(label, name_w)
+        for fam in view_fams:
+            cell_txt, kind, reason = _service_cell(by_svc_fam[svc].get(fam, []), verdict_set, flags, lang)
+            row_str += ansi_pad(cell_txt, cell_w)
+            _track(label, fam, cell_txt, kind, reason)
+        core_lines.append(row_str.rstrip())
+
+    # Remaining services from CATALOG (every single regional media / extra service!)
+    extra_svcs = sorted(
+        (svc for svc in by_svc_fam if svc and svc not in seen_rendered),
+        key=lambda s: (svc_labels.get(s, s).casefold(), s),
+    )
+    regional_lines = []
+    for svc in extra_svcs:
+        label = svc_labels.get(svc, svc)
+        row_str = ansi_pad(label, name_w)
+        for fam in view_fams:
+            cell_txt, kind, reason = _service_cell(by_svc_fam[svc].get(fam, []), verdict_set, flags, lang)
+            row_str += ansi_pad(cell_txt, cell_w)
+            _track(label, fam, cell_txt, kind, reason)
+        regional_lines.append(row_str.rstrip())
+
+    # 5. GeoIP Consensus, Cities & Network Registries (RDAP / RIPEstat)
     geo_ref = verdict or (geo_votes.most_common(1)[0][0] if geo_votes else "")
     geo_agree = 0
     geo_total = 0
     geo_limited = False
-    geo_devs = defaultdict(list)  # (cc, fam) -> [labels]
+    geo_devs = defaultdict(list)
+    geo_cities = Counter()
     geo_all_lines = []
     geo_nw = 17 if width >= 76 else 14
+    geo_cw = 14 if len(view_fams) == 1 else 10
     for svc, label in GEOIP_ORDER:
         if svc not in geo_rows:
             continue
@@ -436,191 +505,182 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
         all_lim = all(all(r.get("error") == "daily_limit" for r in svc_fams.get(f, [])) for f in view_fams if svc_fams.get(f))
         if all_lim and any(svc_fams.get(f) for f in view_fams):
             geo_limited = True
-            geo_all_lines.append(ansi_pad(label, geo_nw) + "".join(ansi_pad(paint("limit", "90"), cell_w) for _ in view_fams))
+            geo_all_lines.append(ansi_pad(label, geo_nw) + "".join(ansi_pad(paint("limit", "90"), geo_cw) for _ in view_fams).rstrip())
             continue
         geo_total += 1
         found_ccs = []
         row_str = ansi_pad(label, geo_nw)
         for fam in view_fams:
-            ccs = sorted({r["country"] for r in svc_fams.get(fam, []) if r.get("country")})
+            rs = svc_fams.get(fam, [])
+            ccs = sorted({r["country"] for r in rs if r.get("country")})
+            cts = [r["city"] for r in rs if r.get("city")]
+            for c_item in cts:
+                geo_cities[c_item] += 1
             if ccs:
                 cc = ccs[0]
                 found_ccs.append(cc)
-                col = "1" if (not geo_ref or cc == geo_ref) else "1;33"
-                row_str += ansi_pad(paint(_cc_label(cc, emoji), col), cell_w)
+                col = "1;32" if (not geo_ref or cc == geo_ref) else "1;33"
+                cell = paint(_cc_label(cc, flags), col)
+                if cts and len(view_fams) == 1:
+                    cell += paint(f" · {cts[0]}", "90")
+                row_str += ansi_pad(cell, geo_cw + (10 if cts and len(view_fams) == 1 else 0))
                 if geo_ref and cc != geo_ref:
                     geo_devs[(cc, fam)].append(label)
             else:
-                lim = any(r.get("error") == "daily_limit" for r in svc_fams.get(fam, []))
-                row_str += ansi_pad(paint("limit" if lim else "?", "90"), cell_w)
+                lim = any(r.get("error") == "daily_limit" for r in rs)
+                row_str += ansi_pad(paint("limit" if lim else "?", "90"), geo_cw)
         geo_all_lines.append(row_str.rstrip())
         if found_ccs and geo_ref and all(c == geo_ref for c in found_ccs):
             geo_agree += 1
-        checks_total += 1
-        if found_ccs and (not geo_ref or all(c == geo_ref for c in found_ccs)):
-            checks_normal += 1
 
-    # Health colors
-    pct = (checks_normal * 100 // checks_total) if checks_total else 100
-    if pct >= 85:
-        badge_col, bar_col = "1;30;46", "36"
-    elif pct >= 65:
-        badge_col, bar_col = "1;30;43", "33"
-    else:
-        badge_col, bar_col = "1;30;41", "31"
+    top_city = geo_cities.most_common(1)[0][0] if geo_cities else ""
 
+    reg_lines = []
+    reg_country = {}
+    for svc, label in REGISTRY_ORDER:
+        if svc not in reg_rows:
+            continue
+        row_str = ansi_pad(label, geo_nw)
+        for fam in view_fams:
+            ccs = sorted({r["country"] for r in reg_rows[svc].get(fam, []) if r.get("country")})
+            if ccs:
+                reg_country.setdefault(fam, ccs[0])
+                row_str += ansi_pad(paint(_cc_label(ccs[0], flags), "1"), geo_cw)
+            else:
+                row_str += ansi_pad(paint("—", "90"), geo_cw)
+        reg_lines.append(row_str.rstrip())
+
+    # 6. Output Assembly
     output = []
     if notes_top:
         output.extend(notes_top)
 
-    # 3. Header & Verdict Accent Bar Block (┃)
+    # Header & Egress Routes Accent Block (┃)
     hdr_lines = []
     if ipregion_mode:
         hdr_lines.append(paint("VPS Audit · IPRegion", "1;36") + paint("  v1.0.0", "90"))
         hdr_lines.append("")
+    multi_exit = False
     for fam in view_fams:
-        ips = sorted(exits_by_fam.get(fam, set()))
+        ip_obs = exits_by_fam.get(fam, {})
+        ips = sorted(ip_obs.keys())
         if not ips and host_meta.get(f"ipv{fam}"):
             ips = [host_meta[f"ipv{fam}"]]
         if not ips:
             continue
+        if len(ips) > 1:
+            multi_exit = True
         disp_ip = ", ".join(mask_ip_addr(x) if mask_ip else x for x in ips)
         asn = host_meta.get(f"asn_{fam}") or ""
         org = host_meta.get(f"org_{fam}") or ""
         net_str = (f"AS{asn}" if asn and str(asn).isdigit() else "") + (f" {org}" if org else "")
         reg = reg_country.get(fam) or host_meta.get(f"rdap_country_{fam}") or ""
-        reg_part = (paint(t("реестр ", "registered in "), "90") + paint(_cc_label(reg, emoji), "1")) if reg and reg != "unknown" else ""
+        reg_part = (paint(t("реестр ", "registry "), "90") + paint(_cc_label(reg, flags), "1")) if reg and reg != "unknown" else ""
         parts = [paint(f"IPv{fam}", "90"), paint(disp_ip, "1")]
         if net_str.strip():
             parts.append(net_str.strip())
         if reg_part:
             parts.append(reg_part)
         hdr_lines.append("  ".join(parts))
+        observers = sorted({src for srcs in ip_obs.values() for src in srcs})
+        if observers:
+            hdr_lines.append("  " + paint(t("выход: ", "egress: ") + " · ".join(observers), "90"))
+    if multi_exit:
+        hdr_lines.append(paint("! " + t("Обнаружено несколько исходящих IP", "Multiple egress IP addresses detected"), "1;33"))
+
+    good_total = regions_ok + http_ok + geo_agree
+    all_total = total_tracked + geo_total
+    pct = (good_total * 100 // all_total) if all_total else 100
+    badge_col, bar_col = ("1;30;46", "36") if pct >= 80 else (("1;30;43", "33") if pct >= 60 else ("1;30;41", "31"))
 
     if verdict or tied:
         if hdr_lines:
             hdr_lines.append("")
         leaders = [verdict] if verdict else tied
-        note = t("большинство сервисов", "seen by most services") if verdict else t("мнения разделились", "services split evenly")
+        note = t("консенсус сервисов и GeoIP", "service & GeoIP consensus") if verdict else t("мнения разделились", "services split evenly")
         for idx, cc in enumerate(leaders):
             badge = paint(f" {cc} ", badge_col)
-            cname = paint(_cname(cc, lang), "1")
+            cname = paint((format_flag(cc) + " " if flags and format_flag(cc) else "") + _cname(cc, lang), "1")
+            city_tail = paint(f" · {top_city}", "90") if idx == 0 and top_city else ""
             tail = ("  " + paint(note, "90")) if idx == 0 else ""
-            hdr_lines.append(f"{badge}  {cname}{tail}")
-    if checks_total:
-        bar_w = max(10, min(46, width - 28))
-        bar = progress_bar(checks_normal, checks_total, bar_w, color=bar_col)
-        passed_txt = t("проверок в норме", "checks passed")
-        hdr_lines.append(f"{bar}  {paint(f'{checks_normal}/{checks_total} {passed_txt}', '90')}")
+            hdr_lines.append(f"{badge}  {cname}{city_tail}{tail}")
+    if all_total:
+        bar_w = max(10, min(40, width - 38))
+        bar = progress_bar(good_total, all_total, bar_w, color=bar_col)
+        stat_txt = t(f"регионов: {regions_ok} · HTTP/API: {http_ok} · GeoIP: {geo_agree}/{geo_total}",
+                     f"regions: {regions_ok} · HTTP/API: {http_ok} · GeoIP: {geo_agree}/{geo_total}")
+        hdr_lines.append(f"{bar}  {paint(stat_txt, '90')}")
 
     if hdr_lines:
         output.extend(bar_block(hdr_lines, width=width, color=bar_col))
         output.append("")
 
-    # 4. Attention Card
-    if show_attention and attention_items:
-        # Group by (service, reason) across IPv4/IPv6
-        merged = defaultdict(list)
-        for svc_lbl, fam, cell_txt, reason, sev in attention_items:
-            merged[(svc_lbl, reason, sev)].append((fam, cell_txt))
-        # Collapse 3+ services with identical (reason, fams)
-        by_reason = defaultdict(list)
-        for (svc_lbl, reason, sev), fam_cells in merged.items():
-            fams_key = tuple(sorted(f for f, _ in fam_cells))
-            by_reason[(reason, fams_key, sev)].append((svc_lbl, fam_cells[0][1]))
-
-        att_lines = [_hdr_line(19, cell_w) + "  " + paint(t("Причина", "Issue"), "90")]
-        for (reason, fams_key, _sev), entries in sorted(by_reason.items(), key=lambda x: (len(x[1]) >= 3, x[0][2])):
-            if len(entries) >= 3:
-                lbl = paint(f"{len(entries)} " + t("сервисов", "services"), "1")
-                cell = entries[0][1]
-                row = ansi_pad(lbl, 19)
-                for fam in view_fams:
-                    row += ansi_pad(cell if fam in fams_key else paint("·", "90"), cell_w)
-                att_lines.append(f"{row}  {reason}:")
-                svc_list = ", ".join(s for s, _ in entries)
-                for chunk in wrap_cell(svc_list, max(12, width - 8))[:2]:
-                    att_lines.append("  " + paint(chunk, "90"))
-            else:
-                for svc_lbl, cell in entries:
-                    row = ansi_pad(paint(svc_lbl, "1"), 19)
-                    for fam in view_fams:
-                        row += ansi_pad(cell if fam in fams_key else paint("·", "90"), cell_w)
-                    att_lines.append(f"{row}  {reason}")
-        output.extend(render_card(_group_icon("attention", emoji) + t("Внимание", "Attention"), att_lines, width=width, title_color="1;33"))
-        output.append("")
-
-    # 5. Paired Platforms + AI Cards
-    p_hdr = _hdr_line(name_w, cell_w)
-    if plat_lines and ai_lines:
-        output.extend(render_card_pair(
-            (_group_icon("platforms", emoji) + t("Платформы", "Platforms"), [p_hdr] + plat_lines, "1;36", ""),
-            (_group_icon("ai", emoji) + t("AI сервисы", "AI"), [p_hdr] + ai_lines, "1;36", ""),
+    # Card 1: Google, Gemini & YouTube (all 7 methods)
+    if google_lines:
+        g_hdr = _hdr_line(g_nw, g_cw)
+        output.extend(render_card(
+            "◈ " + t("GOOGLE, GEMINI И YOUTUBE", "GOOGLE, GEMINI & YOUTUBE"),
+            _split_two_columns(google_lines, inner, g_hdr) if len(view_fams) == 1 else ([g_hdr] + google_lines),
             width=width,
         ))
         output.append("")
-    elif plat_lines:
-        inner = max(20, width - 4)
-        output.extend(render_card(_group_icon("platforms", emoji) + t("Платформы", "Platforms"), _split_two_columns(plat_lines, inner, p_hdr), width=width))
-        output.append("")
-    elif ai_lines:
-        inner = max(20, width - 4)
-        output.extend(render_card(_group_icon("ai", emoji) + t("AI сервисы", "AI"), _split_two_columns(ai_lines, inner, p_hdr), width=width))
+
+    # Card 2: AI Web & API
+    if ai_lines:
+        a_hdr = _hdr_line(name_w, cell_w)
+        output.extend(render_card(
+            "◈ " + t("ИСКУССТВЕННЫЙ ИНТЕЛЛЕКТ — WEB И API", "AI SERVICES — WEB & API"),
+            _split_two_columns(ai_lines, inner, a_hdr),
+            width=width,
+        ))
         output.append("")
 
-    # 6. Availability Card (2-column split)
-    if avail_lines:
-        inner = max(20, width - 4)
-        a_hdr = _hdr_line(avail_nw, cell_w)
-        output.extend(render_card(_group_icon("availability", emoji) + t("Доступность", "Availability"), _split_two_columns(avail_lines, inner, a_hdr), width=width))
+    # Card 3: Core Streaming, Media & Platforms
+    if core_lines:
+        c_hdr = _hdr_line(name_w, cell_w)
+        output.extend(render_card(
+            "◈ " + t("СТРИМИНГ, МЕДИА И ПЛАТФОРМЫ", "STREAMING, MEDIA & PLATFORMS"),
+            _split_two_columns(core_lines, inner, c_hdr),
+            width=width,
+        ))
         output.append("")
 
-    # 7. Extended Regional Media Card (when --services=all)
-    media_lines = []
-    media_nw = 16 if width >= 76 else 14
-    for svc, label in MEDIA_EXT_ORDER:
-        if svc not in by_svc_fam:
-            continue
-        has_signal = any(
-            (r["kind"] in ("service_region", "storefront_region", "service_edge_geo") and r.get("country"))
-            for fam in view_fams for r in by_svc_fam[svc].get(fam, [])
-        )
-        if not has_signal and not verbose:
-            continue
-        row_str = ansi_pad(label, media_nw)
-        for fam in view_fams:
-            cell_txt, _, _ = _platform_cell(by_svc_fam[svc].get(fam, []), verdict_set, emoji)
-            row_str += ansi_pad(cell_txt, cell_w)
-        media_lines.append(row_str.rstrip())
-    if media_lines:
-        inner = max(20, width - 4)
-        m_hdr = _hdr_line(media_nw, cell_w)
-        output.extend(render_card(_group_icon("media", emoji) + t("Региональные медиа", "Regional Media"), _split_two_columns(media_lines, inner, m_hdr), width=width))
+    # Card 4: Regional Streaming & All Remaining Services (100% coverage)
+    if regional_lines:
+        r_hdr = _hdr_line(name_w, cell_w)
+        output.extend(render_card(
+            "◈ " + t("РЕГИОНАЛЬНЫЕ СТРИМИНГИ И СЕРВИСЫ", "REGIONAL STREAMING & SERVICES"),
+            _split_two_columns(regional_lines, inner, r_hdr),
+            width=width,
+            summary=paint(str(len(regional_lines)), "90"),
+        ))
         output.append("")
 
-    # 8. GeoIP Consensus Card
-    if geo_total or geo_limited:
-        inner = max(20, width - 4)
-        summary = paint(_cc_label(geo_ref, emoji), "1") + " " + paint(f"{geo_agree}/{geo_total}", "90")
+    # Card 5: GeoIP Databases & Network Registries
+    if geo_total or geo_limited or reg_lines:
+        city_part = f" · {top_city}" if top_city else ""
+        summary = paint(_cc_label(geo_ref, flags), "1") + paint(f" {geo_agree}/{geo_total}{city_part}", "90")
         g_lines = [progress_bar(geo_agree, max(geo_total, 1), max(10, inner), color="36")]
         if geoip_breakdown or verbose:
-            g_lines.extend(_split_two_columns(geo_all_lines, inner, _hdr_line(geo_nw, cell_w)))
+            g_lines.extend(_split_two_columns(geo_all_lines, inner, _hdr_line(geo_nw, geo_cw)))
         else:
             if geo_devs:
                 for (cc, fam), names in sorted(geo_devs.items()):
                     fam_tag = paint(f"v{fam}", "90") if len(view_fams) > 1 else ""
-                    left_part = ansi_pad(paint(_cc_label(cc, emoji), "1;33"), cell_w + 1) + ", ".join(names)
+                    left_part = ansi_pad(paint(_cc_label(cc, flags), "1;33"), 10) + ", ".join(names)
                     g_lines.append(f"{left_part}  {fam_tag}".rstrip())
             elif geo_agree == geo_total and geo_total > 0:
-                ok_prefix = "✅ " if emoji else "✓ "
-                g_lines.append(paint(ok_prefix + t("Все базы GeoIP согласны", "Every GeoIP database agrees"), "1;32"))
+                g_lines.append(paint("✓ " + t("Все базы GeoIP согласны", "Every GeoIP database agrees"), "1;32"))
             if geo_limited:
                 g_lines.append(paint(t("MaxMind: дневной лимит исчерпан", "MaxMind daily limit used up"), "90"))
-        output.extend(render_card(_group_icon("geoip", emoji) + "GeoIP", g_lines, width=width, summary=summary))
+        if reg_lines:
+            g_lines.append(paint(t("Реестры сетей:", "Network registries:"), "90"))
+            g_lines.extend(reg_lines)
+        output.extend(render_card("◈ " + t("БАЗЫ GEOIP И СЕТЕВЫЕ РЕЕСТРЫ", "GEOIP & NETWORK REGISTRIES"), g_lines, width=width, summary=summary))
         output.append("")
 
-    # 9. IP Reputation & Traits Card
-    rep_lines = []
+    # Card 6: IP Reputation, Traits & CDN Nodes
+    rep_cdn_lines = []
     for (fam, addr), rlist in sorted(rep_rows.items()):
         if fam not in view_fams or not addr:
             continue
@@ -635,9 +695,9 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
                 detail += f" · {best['reputation_type']}"
             if best.get("ai_services"):
                 detail += paint(f" · AI ({len(best['ai_services'])})", "90")
-            rep_lines.append(f"{paint(f'IPv{fam}', '90')}  {detail}  {paint(disp_addr, '90')}")
+            rep_cdn_lines.append(f"{paint(f'IPv{fam}', '90')}  {detail}  {paint(disp_addr, '90')}")
         else:
-            rep_lines.append(f"{paint(f'IPv{fam}', '90')}  {paint(t('— нет оценки', '— no score'), '33')}  {paint(disp_addr, '90')}")
+            rep_cdn_lines.append(f"{paint(f'IPv{fam}', '90')}  {paint(t('— нет оценки', '— no score'), '33')}  {paint(disp_addr, '90')}")
     for fam in view_fams:
         if traits_by_fam.get(fam):
             t_parts = []
@@ -648,37 +708,75 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
                     t_parts.append(paint(k + " −", "90"))
                 else:
                     t_parts.append(paint(k + " ?", "33"))
-            rep_lines.append(f"{paint(f'IPv{fam}', '90')}  " + " · ".join(t_parts))
-    if rep_lines:
-        output.extend(render_card(_group_icon("reputation", emoji) + t("Репутация IP", "IP Reputation"), rep_lines, width=width))
-        output.append("")
+            rep_cdn_lines.append(f"{paint(f'IPv{fam}', '90')}  " + " · ".join(t_parts))
 
-    # 10. CDN Edge Block (┃)
     cdn_block = []
+    cdn_cw = 11 if flags else 8
     for svc, label in CDN_ORDER:
         if svc not in cdn_rows:
             continue
-        row = ansi_pad(label, 14)
+        row = ansi_pad(label, 16)
         nodes = []
         for fam in view_fams:
             rs = cdn_rows[svc].get(fam, [])
             ec = next((r.get("edge_country") for r in rs if r.get("edge_country")), None)
             nd = next((r.get("node") or r.get("iata") for r in rs if r.get("node") or r.get("iata")), None)
-            row += ansi_pad(paint(_cc_label(ec, emoji), "1") if ec else paint("?", "90"), cell_w)
+            row += ansi_pad(paint(_cc_label(ec, flags), "1") if ec else paint("?", "90"), cdn_cw)
             nodes.append(paint(nd, "1") if nd else paint("?", "90"))
         cdn_block.append(row + "  " + paint(" · ", "90").join(nodes))
-    if cdn_block:
-        cdn_hdr = ansi_pad(paint(t("Сервис", "Service"), "90"), 14) + "".join(ansi_pad(paint(f"IPv{f}", "90"), cell_w) for f in view_fams) + "  " + paint(t("Узел", "Node"), "90")
-        output.extend(bar_block([paint(_group_icon("cdn", emoji) + "CDN", "1;36"), cdn_hdr] + cdn_block, width=width, color="36"))
+
+    if rep_cdn_lines or cdn_block:
+        combined = list(rep_cdn_lines)
+        if cdn_block:
+            if combined:
+                combined.append("")
+            cdn_hdr = ansi_pad(paint("CDN", "90"), 16) + "".join(ansi_pad(paint(f"IPv{f}", "90"), cdn_cw) for f in view_fams) + "  " + paint(t("Узел / PoP", "Node / PoP"), "90")
+            combined.append(cdn_hdr)
+            combined.extend(cdn_block)
+        output.extend(render_card("◈ " + t("РЕПУТАЦИЯ IP, ПРИЗНАКИ И CDN УЗЛЫ", "IP REPUTATION, TRAITS & CDN"), combined, width=width))
         output.append("")
 
-    # 11. Legend
+    # Card 7: Discrepancies & Notices (Attention)
+    if show_attention and attention_items:
+        merged = defaultdict(list)
+        for svc_lbl, fam, cell_txt, reason, sev in attention_items:
+            merged[(svc_lbl, reason, sev)].append((fam, cell_txt))
+        by_reason = defaultdict(list)
+        for (svc_lbl, reason, sev), fam_cells in merged.items():
+            fams_key = tuple(sorted(f for f, _ in fam_cells))
+            by_reason[(reason, fams_key, sev)].append((svc_lbl, fam_cells[0][1]))
+
+        att_nw = 20
+        att_cw = 14 if len(view_fams) == 1 else 10
+        att_lines = [_hdr_line(att_nw, att_cw) + "  " + paint(t("Причина", "Note"), "90")]
+        for (reason, fams_key, _sev), entries in sorted(by_reason.items(), key=lambda x: (len(x[1]) >= 4, x[0][2])):
+            if len(entries) >= 4:
+                lbl = paint(f"{len(entries)} " + t("сервисов", "services"), "1")
+                cell = entries[0][1]
+                row = ansi_pad(lbl, att_nw)
+                for fam in view_fams:
+                    row += ansi_pad(cell if fam in fams_key else paint("·", "90"), att_cw)
+                att_lines.append(f"{row}  {reason}:")
+                svc_list = ", ".join(s for s, _ in entries)
+                for chunk in wrap_cell(svc_list, max(12, width - 8))[:3]:
+                    att_lines.append("  " + paint(chunk, "90"))
+            else:
+                for svc_lbl, cell in entries:
+                    row = ansi_pad(paint(svc_lbl, "1"), att_nw)
+                    for fam in view_fams:
+                        row += ansi_pad(cell if fam in fams_key else paint("·", "90"), att_cw)
+                    att_lines.append(f"{row}  {reason}")
+        output.extend(render_card("◈ " + t("РАСХОЖДЕНИЯ И ЗАМЕЧАНИЯ", "DISCREPANCIES & NOTICES"), att_lines, width=width, title_color="1;33"))
+        output.append("")
+
+    # Legend
     sep = paint(" · ", "90")
     legend = sep.join([
-        paint("✓", "1;32") + " " + paint(t("доступно", "available"), "90"),
+        paint("✓", "1;32") + " " + paint(t("доступно/регион", "available/region"), "90"),
+        paint("○", "36") + " " + paint(t("edge/витрина", "edge/storefront"), "90"),
         paint("✕", "1;31") + " " + paint(t("блок региона", "region blocked"), "90"),
         paint("⊘", "1;31") + " " + paint(t("блок IP", "IP blocked"), "90"),
-        paint("○", "36") + " " + paint(t("edge/витрина", "edge/storefront"), "90"),
+        paint("⚡", "1;33") + " " + paint(t("защита", "challenge"), "90"),
         paint("?", "90") + " " + paint(t("неизвестно", "unknown"), "90"),
     ])
     output.extend(ansi_fit_lines([legend], width))
@@ -726,6 +824,8 @@ def main():
                 if mask_s == "1" and r.get("observed_ip") and val == r.get("observed_ip"):
                     val = mask_ip_addr(val)
                 parts = [str(val or "—")]
+                if r.get("city"):
+                    parts.append(str(r["city"]))
                 if r.get("http_status"):
                     parts.append(str(r["http_status"]))
                 if r.get("latency_ms") is not None:
