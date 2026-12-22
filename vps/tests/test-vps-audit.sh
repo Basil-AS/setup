@@ -222,16 +222,18 @@ for filename,limit in [('narrow.txt',46),('wide.txt',87),('verbose.txt',79)]:
 PYTEST
 echo 'PASS: default Russian, explicit locale, compact/verbose report, rounded cards and terminal widths'
 
-# Verify new 2026 flags: --list-services, --ipregion, --mask-ip, --emoji, --group
+# Verify new 2026 flags: --list-services, --ipregion, --mask-ip, default flags, --no-flags, --group
 bash vps/vps-audit.sh --list-services > "$tmp/list-services.txt"
 grep -q 'platforms' "$tmp/list-services.txt"
 grep -q 'youtube_premium' "$tmp/list-services.txt"
-PATH="$tmp:$PATH" LC_ALL=C COLUMNS=90 bash vps/vps-audit.sh --ipregion --ipv4 --mask-ip --emoji --group=platforms,ai --no-color > "$tmp/ipregion.txt"
+PATH="$tmp:$PATH" LC_ALL=C COLUMNS=90 bash vps/vps-audit.sh --ipregion --ipv4 --mask-ip --group=platforms,ai --no-color > "$tmp/ipregion.txt"
 grep -q 'VPS Audit · IPRegion' "$tmp/ipregion.txt"
-grep -q 'Платформы' "$tmp/ipregion.txt"
-grep -q 'AI сервисы' "$tmp/ipregion.txt"
+grep -q 'GOOGLE, GEMINI И YOUTUBE' "$tmp/ipregion.txt"
+grep -q 'ИСКУССТВЕННЫЙ ИНТЕЛЛЕКТ' "$tmp/ipregion.txt"
 ! grep -q 'СИСТЕМА, ЖЕЛЕЗО И ВИРТУАЛИЗАЦИЯ' "$tmp/ipregion.txt"
-echo 'PASS: --list-services, --ipregion, --mask-ip, --emoji, --group'
+PATH="$tmp:$PATH" LC_ALL=C COLUMNS=90 bash vps/vps-audit.sh --ipregion --ipv4 --no-flags --no-color > "$tmp/ipregion-noflags.txt"
+grep -q 'VPS Audit · IPRegion' "$tmp/ipregion-noflags.txt"
+echo 'PASS: --list-services, --ipregion, --mask-ip, default flags, --no-flags, --group'
 COLUMNS=36 python3 vps/compare.py --lang=ru --no-color "$tmp/server-a.json" "$tmp/server-b.json" > "$tmp/compare-narrow.txt"
 COLUMNS=92 python3 vps/compare.py --lang=ru --color=always "$tmp/server-a.json" "$tmp/server-b.json" > "$tmp/compare-wide.txt"
 python3 - "$tmp" <<'PYTEST'

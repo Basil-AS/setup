@@ -199,18 +199,19 @@ CATALOG = [
  P('ifconfig', 'ifconfig.co', 'observed_ip', 'https://ifconfig.co/json', 'http', 'egress', 2),
  P('ipinfo_exit', 'IPinfo', 'observed_ip', 'https://ipinfo.io/json', 'http', 'egress', 2),
  P('cloudflare_exit', 'Cloudflare', 'observed_ip', 'https://www.cloudflare.com/cdn-cgi/trace', 'http', 'egress', 1),
- P('google', 'Google Accounts', 'accounts_region', 'https://accounts.google.com/v3/signin/identifier?flowName=GlifSetupAndroid', 'accounts', n=1),
+ P('google', 'Google Accounts', 'accounts_region', 'https://accounts.google.com/v3/signin/identifier?flowName=GlifSetupAndroid', 'accounts', n=1, headers=('User-Agent: Mozilla/5.0',)),
  P('youtube', 'YouTube', 'sw_data', 'https://www.youtube.com/sw.js_data', 'json', n=1, path='0.2.0.0.1'),
- P('youtube', 'YouTube', 'html_region', 'https://www.youtube.com/', 'regex', n=1, path=r'"INNERTUBE_CONTEXT_GL"\s*:\s*"([A-Z]{2})"'),
+ P('youtube', 'YouTube', 'html_region', 'https://www.youtube.com/', 'regex', n=1, path=r'"INNERTUBE_CONTEXT_GL"\s*:\s*"([A-Z]{2})"', headers=('User-Agent: Mozilla/5.0',)),
  P('gemini', 'Gemini', 'rpc_location', 'https://gemini.google.com/_/BardChatUi/data/batchexecute', 'rpc', n=1,
    data='f.req=' + json.dumps([[["K4WWud", json.dumps([[0], ["en-US"]], separators=(',', ':')), None, "generic"]]], separators=(',', ':')),
-   headers=('Content-Type: application/x-www-form-urlencoded',)),
- P('gemini', 'Gemini', 'html_alpha3', 'https://gemini.google.com/', 'regex', n=1, path=r',2,1,200,"([A-Z]{3})"'),
- P('google_terms', 'Google Terms', 'country_version', 'https://policies.google.com/terms?hl=en', 'terms', 'service_region', 1, headers=('Cookie: SOCS=CAI',)),
- P('google_search', 'Google Search', 'homepage_footer', 'https://www.google.com/?hl=en', 'footer', n=2, headers=('Cookie: SOCS=CAI',)),
- P('google_search', 'Google Search', 'serp_ip_location', 'https://www.google.com/search?q=weather&hl=en&pws=0', 'serp', n=2, headers=('Cookie: SOCS=CAI',)),
+   headers=('Content-Type: application/x-www-form-urlencoded;charset=UTF-8', 'Accept-Language: en-US', 'User-Agent: Mozilla/5.0')),
+ P('gemini', 'Gemini', 'html_alpha3', 'https://gemini.google.com/', 'regex', n=1, path=r',2,1,200,"([A-Z]{3})"', headers=('User-Agent: Mozilla/5.0',)),
+ P('google_terms', 'Google Terms', 'country_version', 'https://policies.google.com/terms?hl=en', 'terms', 'service_region', 1),
+ P('google_search', 'Google Search', 'homepage_footer', 'https://www.google.com/?hl=en', 'footer', n=2, headers=('User-Agent: Mozilla/5.0', 'Accept-Language: en-US')),
+ P('google_search', 'Google Search', 'serp_ip_location', 'https://www.google.com/search?q=weather&hl=en&pws=0', 'serp', n=2, headers=('User-Agent: Mozilla/5.0', 'Accept-Language: en-US')),
  P('google_play', 'Google Play', 'footer', 'https://play.google.com/store?hl=en', 'play', n=2, headers=('Cookie: SOCS=CAI',)),
  P('chatgpt', 'ChatGPT', 'bootstrap_region', 'https://ab.chatgpt.com/v1/initialize', 'json', n=1, path='derived_fields.country', data='{}', headers=('Content-Type: application/json', 'Statsig-Api-Key: client-zUdXdSTygXJdzoE0sWTkP8GKTVsUMF2IRM7ShVO2JAG')),
+ P('chatgpt', 'ChatGPT', 'html_ssr_country', 'https://chatgpt.com/', 'regex', n=1, path=r'"ip"\s*:\s*"[^"]+"\s*,\s*"country"\s*:\s*"([A-Z]{2})"'),
  P('chatgpt', 'ChatGPT', 'web', 'https://chatgpt.com/', 'http', 'availability', 1),
  P('claude', 'Claude', 'bootstrap', 'https://claude.ai/api/bootstrap', 'json', n=1, path='statsig.user.country', headers=('Anthropic-Client-Platform: android', 'User-Agent: Claude com.anthropic.claude/1.261023.20 (Android 30) Claude/1.261023.20')),
  P('claude', 'Claude', 'web', 'https://claude.ai/', 'http', 'availability', 1),
@@ -236,6 +237,7 @@ CATALOG = [
  P('primevideo', 'Prime Video', 'territory', 'https://www.primevideo.com/', 'regex', path=r'"currentTerritory"\s*:\s*"([A-Z]{2})"'),
  P('deezer', 'Deezer', 'offers_region', 'https://www.deezer.com/en/offers', 'regex', path=r"'country':\s*'([A-Z]{2})'"),
  P('paramount', 'Paramount+', 'redirect_territory', 'https://www.paramountplus.com/', 'redirect_country', n=3),
+ P('disney', 'Disney+', 'physical_location_hdr', 'https://www.disneyplus.com/', 'header', n=2, path=r'(?im)^physical-location:\s*([A-Z]{2})\r?$'),
  P('disney', 'Disney+', 'bamgrid_region', 'https://disney.api.edge.bamgrid.com/graph/v1/device/graphql', 'json', n=2,
    path='extensions.sdk.session.location.countryCode', data=DISNEY_PLUS_QUERY,
    headers=('Content-Type: application/json', 'Authorization: Bearer ' + DISNEY_PLUS_KEY)),
@@ -297,7 +299,7 @@ for s, l, u, n in [
  ('dazn', 'DAZN', 'https://www.dazn.com/', 3), ('paramount', 'Paramount+', 'https://www.paramountplus.com/', 3),
  ('bbc', 'BBC iPlayer', 'https://www.bbc.co.uk/iplayer', 3), ('itvx', 'ITVX', 'https://www.itv.com/', 3),
  ('peacock', 'Peacock', 'https://www.peacocktv.com/', 3), ('crunchyroll', 'Crunchyroll', 'https://www.crunchyroll.com/', 3),
- ('apple_tv', 'Apple TV', 'https://tv.apple.com/', 3), ('discovery', 'Discovery+', 'https://www.discoveryplus.com/', 3),
+ ('apple_tv', 'Apple TV', 'https://tv.apple.com/', 2), ('discovery', 'Discovery+', 'https://www.discoveryplus.com/', 3),
  ('bilibili', 'Bilibili', 'https://www.bilibili.com/', 3), ('iqiyi', 'iQIYI', 'https://www.iq.com/', 3),
  ('abema', 'ABEMA', 'https://abema.tv/', 3), ('tver', 'TVer', 'https://tver.jp/', 3),
  ('niconico', 'Niconico', 'https://www.nicovideo.jp/', 3), ('viu', 'Viu', 'https://www.viu.com/', 3),
@@ -337,13 +339,16 @@ CATALOG += [
  P('nhk', 'NHK+', 'geoip', 'https://location-plus.nhk.jp/geoip/area.json', 'field', n=3, path='country_code'),
  P('bilibili', 'Bilibili', 'zone', 'https://api.bilibili.com/x/web-interface/zone', 'bilibili', n=2),
  P('fubo', 'Fubo', 'location', 'https://api.fubo.tv/v3/location', 'field', n=3, path='country_code2', headers=('Origin: https://www.fubo.tv', 'Referer: https://www.fubo.tv/')),
- P('rakuten', 'Rakuten TV', 'market', 'https://gizmo.rakuten.tv/v3/me/start?device_identifier=web', 'field', n=3, path='iso3166_code'),
+ P('rakuten', 'Rakuten TV', 'market', 'https://gizmo.rakuten.tv/v3/me/start?classification_id=5&device_identifier=web&locale=en&market_code=uk', 'field', n=3, path='iso3166_code',
+   data='{"device_metadata":{"brand":"web","model":"web","os":"linux","os_version":"1","serial_number":"1","uid":"1","app_version":"1","trusted_uid":false,"year":2025}}',
+   headers=('Content-Type: application/json',)),
  P('mytv', 'myTV SUPER', 'session_region', 'https://www.mytvsuper.com/api/auth/getSession/self/', 'field', n=3, path='country_code'),
  P('hotstar', 'JioHotstar', 'geo_cookie', 'https://www.hotstar.com/', 'cookie', n=3, path=r'(?im)^set-cookie:[^\r\n]*?\bgeo=([A-Z]{2})(?:[,;\s]|$)'),
  P('zee5', 'ZEE5', 'country_cookie', 'https://www.zee5.com/', 'cookie', n=3, path=r'(?im)^set-cookie:[^\r\n]*?\bcountry=([A-Z]{2})(?:[;,\s]|$)'),
  P('eurosport', 'Eurosport', 'country_cookie', 'https://www.eurosport.com/', 'cookie', n=3, path=r'(?im)^set-cookie:[^\r\n]*?\beurosport_country_code=([A-Z]{2})(?:[;,\s]|$)'),
  P('skyshowtime', 'SkyShowtime', 'active_territory', 'https://www.skyshowtime.com/', 'cookie', n=3, path=r'(?im)^set-cookie:[^\r\n]*?\bactiveTerritory=([A-Z]{2})(?:[;,\s]|$)'),
- P('discovery', 'Discovery+', 'territory', 'https://global-prod.disco-api.com/bootstrapInfo', 'field', n=3, path='mainTerritoryCode'),
+ P('discovery', 'Discovery+', 'territory', 'https://global-prod.disco-api.com/bootstrapInfo', 'field', n=3, path='mainTerritoryCode',
+   headers=('X-Disco-Client: WEB:UNKNOWN:dplus_us:25.2.0', 'X-Disco-Params: realm=go,bid=dplus,features=ar')),
  P('sonyliv', 'SonyLIV', 'user_location', 'https://apiv2.sonyliv.com/AGL/1.4/A/ENG/WEB/ALL/USER/ULD', 'field', n=3, path='country_code'),
  P('youtube_music', 'YouTube Music', 'page_region', 'https://music.youtube.com/', 'regex', path=r'"INNERTUBE_CONTEXT_GL"\s*:\s*"([A-Z]{2})"'),
  P('youtube_premium', 'YouTube Premium', 'page_region', 'https://www.youtube.com/premium', 'regex', path=r'"INNERTUBE_CONTEXT_GL"\s*:\s*"([A-Z]{2})"'),
@@ -393,7 +398,7 @@ for s, l, u in [
  ('discord', 'Discord', 'https://discord.com/'), ('x', 'X', 'https://x.com/'),
  ('instagram', 'Instagram', 'https://www.instagram.com/'), ('facebook', 'Facebook', 'https://www.facebook.com/'),
  ('threads', 'Threads', 'https://www.threads.net/'), ('github', 'GitHub', 'https://github.com/'),
- ('google_drive', 'Google Drive', 'https://drive.google.com/'), ('google_maps', 'Google Maps', 'https://maps.google.com/'),
+ ('google_drive', 'Google Drive', 'https://drive.google.com/'), ('google_maps', 'Google Maps', 'https://www.google.com/maps?hl=en'),
  ('gmail', 'Gmail', 'https://mail.google.com/'), ('google_news', 'Google News', 'https://news.google.com/'),
  ('google_shopping', 'Google Shopping', 'https://shopping.google.com/'), ('google_translate', 'Google Translate', 'https://translate.google.com/'),
  ('huggingface', 'Hugging Face', 'https://huggingface.co/'), ('poe', 'Poe', 'https://poe.com/'),
@@ -401,7 +406,9 @@ for s, l, u in [
  ('qwen_web', 'Qwen Web', 'https://chat.qwen.ai/'), ('glm', 'GLM', 'https://chat.z.ai/'),
  ('minimax', 'MiniMax', 'https://www.minimax.io/'), ('doubao', 'Doubao', 'https://www.doubao.com/'),
 ]:
-    CATALOG.append(P(s, l, 'landing', u, 'http', 'availability', 3))
+    lvl = 2 if s in ('instagram', 'google_maps') else 3
+    hdrs = ('Sec-Fetch-Mode: navigate', 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8') if s == 'facebook' else ()
+    CATALOG.append(P(s, l, 'landing', u, 'http', 'availability', lvl, headers=hdrs))
 
 # Direct product metadata, not language selectors or third-party GeoIP.
 CATALOG += [
@@ -411,6 +418,9 @@ CATALOG += [
  P('max', 'HBO Max', 'country_cookie_new', 'https://www.hbomax.com/', 'cookie', n=2, follow=False, path=r'(?im)^set-cookie:[^\r\n]*?\bcountryCode=([A-Z]{2})(?:[;,\s]|$)'),
  P('max', 'HBO Max', 'market_redirect', 'https://www.hbomax.com/', 'market_redirect', 'storefront_region', 2, path=r'^/([a-z]{2})/([a-z]{2})(?:/|$)'),
  P('paramount', 'Paramount+', 'market_redirect', 'https://www.paramountplus.com/', 'market_redirect', 'storefront_region', 2, path=r'^/([a-z]{2})(?:/|$)'),
+ P('instagram', 'Instagram', 'polaris_country', 'https://www.instagram.com/', 'regex', n=2, path=r'"PolarisSiteData",\s*\[\],\s*\{\s*"country_code"\s*:\s*"([A-Z]{2})"'),
+ P('apple_tv', 'Apple TV', 'geo_cookie', 'https://tv.apple.com/', 'cookie', n=2, path=r'(?im)^set-cookie:\s*geo=([A-Z]{2})(?:[;,\s]|$)'),
+ P('google_news', 'Google News', 'redirect_gl', 'https://news.google.com/', 'news_redirect', 'storefront_region', 2),
  P('spotify_signup', 'Spotify Signup', 'signup_region', 'https://spclient.wg.spotify.com/signup/public/v1/account/?validate=1&key=142b583129b2df829de3656f9eb484e6', 'json', path='country', headers=('X-Client-Id: 9a8d2f0ce77a4e248bb71fefcb557637',)),
  P('reddit_guest', 'Reddit Guest', 'chat_widget', 'https://www.reddit.com/svc/shreddit/reddit-chat', 'regex', path=r'country="([A-Z]{2})"'),
  P('youtube_premium', 'YouTube Premium', 'purchase_country', 'https://www.youtube.com/premium', 'regex', path=r'"countryCode"\s*:\s*"([A-Z]{2})"'),
@@ -474,7 +484,8 @@ REGION_CONTEXT_FIELDS = (
 )
 REGION_HEADERS = (
     'x-client-country', 'x-client-country-code', 'x-visitor-country',
-    'x-visitor-country-code', 'x-request-country', 'x-request-country-code', 'x-ip-country', 'x-ip-country-code',
+    'x-visitor-country-code', 'x-request-country', 'x-request-country-code',
+    'x-ip-country', 'x-ip-country-code', 'x-country-code', 'physical-location',
 )
 
 # Explicit-IP databases (never substitute for service country markers).
@@ -605,18 +616,24 @@ def extract(p, body, headers, effective=None):
                         candidates.add(country(first))
             val = next(iter(candidates)) if len(candidates) == 1 else None
         elif p.parser == 'serp':
-            loc = match(r'([^<>]{1,100})</[^>]+>\s*[^<]{0,20}<[^>]+>\s*From your internet address', body)
+            loc = match(r'>([^<>]{2,100})</[^>]+>(?:\s*[-·•|]\s*|\s*<[^>]+>\s*){0,4}From your (?:internet|IP) address', body)
             if not loc:
                 parts = [' '.join(x.split()) for x in page.text if x.strip()]
                 for i, x in enumerate(parts):
-                    if x.casefold() == 'from your internet address' and i:
-                        candidate = parts[i - 1].strip()
-                        if country(candidate.rsplit(',', 1)[-1]):
-                            loc = candidate
+                    if 'from your internet address' in x.casefold() or 'from your ip address' in x.casefold():
+                        for back in range(1, min(4, i + 1)):
+                            cand = parts[i - back].strip(' -·•|')
+                            if not cand:
+                                continue
+                            if country(cand.rsplit(',', 1)[-1]):
+                                loc = cand
+                                break
+                        if loc:
+                            break
             if loc:
                 bits = loc.rsplit(',', 1)
                 val = bits[-1]
-                city = bits[0] if len(bits) > 1 else None
+                city = bits[0].strip() if len(bits) > 1 else None
         elif p.parser == 'play':
             val = match(r'<div class="yVZQTb">([^<(]+)', body)
     elif p.parser == 'xml_client_country':
@@ -635,6 +652,12 @@ def extract(p, body, headers, effective=None):
             m = re.match(p.path, dest.path, re.I)
             if m:
                 val = m.group(2) if p.service == 'disney' else m.group(1)
+    elif p.parser == 'news_redirect':
+        dest = urlsplit(effective or '')
+        if dest.hostname == 'news.google.com':
+            gls = parse_qs(dest.query).get('gl') or []
+            if gls and len(gls[0]) == 2:
+                val = gls[0]
     elif p.parser == 'bing_redirect':
         if urlsplit(effective or '').hostname == 'cn.bing.com':
             val = 'CN'
@@ -675,12 +698,16 @@ def extract(p, body, headers, effective=None):
     resolved = country(val)
     return resolved, city if isinstance(city, str) and resolved else None, node, iata, edge_country
 
-CHALLENGE = ('cf_chl_opt', 'cf-browser-verification', '<title>just a moment', 'unusual traffic from your computer network', 'id="captcha-form"')
+CHALLENGE = ('cf_chl_opt', 'cf-browser-verification', '<title>just a moment', 'unusual traffic from your computer network', 'id="captcha-form"', 'executechallenge()', '/__rd_verify_')
 BLOCK = (
     'unsupported_country_region_territory', 'country, region, or territory not supported',
     'not available in your country', 'not available in your region', 'not offered in your country',
     'not available in your area', 'forbidden location', 'user location is not supported',
     'location is not supported', 'request not allowed',
+)
+AUTH_REQUIRED_403 = (
+    'permission denied on the service', 'unregistered callers',
+    'not authenticated', 'missing authentication', 'invalid api key',
 )
 
 def classify(p, family, code, body, headers, error=None, ms=None, effective=None, proxy=False, transport='native'):
@@ -688,7 +715,7 @@ def classify(p, family, code, body, headers, error=None, ms=None, effective=None
         service=p.service, label=p.label, method=p.method, kind=p.kind, source=p.url,
         http_method='POST' if p.data else 'GET', country=None, city=None, node=None, iata=None,
         edge_country=None, ip_version=family, family='IPv' + str(family), http_status=code,
-        latency_ms=ms, status='unknown', error=error, parser_version='6', effective_url=effective,
+        latency_ms=ms, status='unknown', error=error, parser_version='7', effective_url=effective,
         family_verified=not proxy, transport_family=family,
         signal_scope=(
             'service_edge_client_location' if p.kind == 'service_edge_geo'
@@ -850,7 +877,7 @@ def classify(p, family, code, body, headers, error=None, ms=None, effective=None
             return r
         if any(x in lower for x in BLOCK):
             r.update(status='region_rejected', error='explicit_region_message')
-        elif code == 401:
+        elif code == 401 or (code == 403 and p.service.endswith(('_api', '_cn')) and any(x in lower for x in AUTH_REQUIRED_403)):
             r.update(status='auth_required', error='credentials_not_supplied')
         elif code == 403 and (p.service == 'reddit_guest' or p.service.endswith(('_api', '_cn'))):
             r.update(status='ip_blocked', error='http_403_ip_blocked')
@@ -862,7 +889,17 @@ def classify(p, family, code, body, headers, error=None, ms=None, effective=None
     if code == 402 and p.service == 'maxmind':
         r['error'] = 'daily_limit'
         return r
-    if code == 403 and p.service == 'reddit':
+    if code == 400 and p.service == 'catchplay':
+        cp_cc = country(match(r'The location ([A-Z]{2}) is not allowed', body))
+        if cp_cc:
+            r.update(country=cp_cc, status='marker_observed', error='region_rejected_location')
+            return r
+    if code == 403 and (
+        p.service == 'reddit'
+        or (p.service == 'abema' and 'anonymous_ip' in lower)
+        or (p.service == 'sonyliv' and 'epdblocked' in lower)
+        or (p.service == 'rakuten' and 'forbidden_vpn' in lower)
+    ):
         r['error'] = 'ip_blocked'
         return r
     if code in (401, 403, 429) or not code or not (200 <= code < 300 or (p.service == 'reddit' and code == 404) or (not p.follow and p.parser == 'cookie' and 300 <= code < 400)):
@@ -889,6 +926,10 @@ def classify(p, family, code, body, headers, error=None, ms=None, effective=None
             city=city, node=node, iata=iata, edge_country=edge_country,
             status='marker_observed', error=None,
         )
+        if p.service == 'gemini' and p.method == 'html_alpha3':
+            raw_m = match(p.path, body)
+            if raw_m:
+                r['raw_marker'] = raw_m.upper()
     else:
         if p.service.startswith('google') and (
             'value="ZZ"' in body or "value='ZZ'" in body
@@ -896,6 +937,10 @@ def classify(p, family, code, body, headers, error=None, ms=None, effective=None
         ):
             r['unrecognized_region'] = 'ZZ'
             r['error'] = 'google_unknown_region_zz'
+        elif p.service == 'gemini' and p.method == 'rpc_location' and 'K4WWud' in body and '"[[]]"' in body:
+            r['error'] = 'google_empty_location'
+        elif p.service == 'google_search' and p.method == 'serp_ip_location' and ('enablejs' in lower or 'sg_trbl' in lower):
+            r['error'] = 'js_required'
         else:
             r['error'] = 'marker_unavailable'
     return r
@@ -962,7 +1007,7 @@ class NativeHTTP:
         try:
             for k, v in [
                 (10002, p.url), (10004, proxy or ''), (10177, ''), (113, 1 if family == 4 else 2),
-                (99, 1), (155, timeout * 1000), (156, min(7, timeout) * 1000), (52, int(p.follow)), (68, 4),
+                (99, 1), (155, timeout * 1000), (156, min(7, timeout) * 1000), (52, int(p.follow)), (68, 8),
                 (181, 2), (182, 2), (10018, 'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0'),
                 (10102, ''), (20011, on_body), (20079, on_header),
             ]:
@@ -1127,7 +1172,53 @@ def _fetch_maxmind_token(http, family, bind, proxy, timeout):
     tok = at(decode(b2), 'token')
     return (tok, None) if tok else (None, 'no_demo_token')
 
-def run(level, families, bind, proxy, timeout, addresses, emit, progress=lambda done, total: None, fixture=None, bind6='', yt_lang='ru', groups=None, services=None):
+def _check_google_maps_geolocation(http, family, bind, proxy, timeout, api_key):
+    if not api_key or http is None:
+        return []
+    base_url = 'https://www.googleapis.com/geolocation/v1/geolocate'
+    p1 = P('google_maps', 'Google Maps', 'geolocation_api', f'{base_url}?key={api_key}',
+           'json', 'service_region', 2, data='{"considerIp":true}', headers=('Content-Type: application/json',))
+    c1, b1, _, e1, ms1, _ = http.request(p1, family, bind, proxy, timeout)
+    r = classify(replace(p1, url=base_url), family, c1, '', '', error=e1, ms=ms1, effective=None, proxy=bool(proxy), transport='native')
+    r['source'] = base_url
+    r['effective_url'] = None
+    r['source_bind'] = bind or None
+    if e1 or c1 != 200:
+        if not e1:
+            r['error'] = 'http_' + str(c1)
+        return [r]
+    obj = decode(b1)
+    lat = at(obj, 'location.lat')
+    lng = at(obj, 'location.lng')
+    acc = at(obj, 'accuracy')
+    if isinstance(acc, (int, float)):
+        r['accuracy_m'] = round(acc)
+    if not isinstance(lat, (int, float)) or not isinstance(lng, (int, float)):
+        r['error'] = 'coordinates_unavailable'
+        return [r]
+    p2 = P('google_maps', 'Google Maps', 'reverse_geocode',
+           f'https://maps.googleapis.com/maps/api/geocode/json?latlng={lat},{lng}&language=en&key={api_key}',
+           'json', 'service_region', 2)
+    c2, b2, _, e2, _, _ = http.request(p2, family, bind, proxy, timeout)
+    if not e2 and c2 == 200:
+        g = decode(b2)
+        cc = city = None
+        for res in (at(g, 'results') or []):
+            for comp in (res.get('address_components') or []):
+                types = comp.get('types') or []
+                if 'country' in types and not cc:
+                    cc = country(comp.get('short_name')) or country(comp.get('long_name'))
+                if ('locality' in types or 'administrative_area_level_1' in types) and not city:
+                    city = comp.get('long_name')
+            if cc and city:
+                break
+        if cc:
+            r.update(country=cc, city=city, status='marker_observed', error=None)
+            return [r]
+    r['error'] = 'geocode_unavailable'
+    return [r]
+
+def run(level, families, bind, proxy, timeout, addresses, emit, progress=lambda done, total: None, fixture=None, bind6='', yt_lang='ru', groups=None, services=None, google_maps_key=''):
     selected = [(p, f) for p in CATALOG if p.level <= level for f in families]
     if groups or services:
         gset = set(groups or ())
@@ -1263,6 +1354,10 @@ def run(level, families, bind, proxy, timeout, addresses, emit, progress=lambda 
                 if g_country:
                     chosen_bind = bind or (bind6 if f == 6 and not proxy else '')
                     extra_records.extend(_check_gemini_official_lists(http, f, chosen_bind, proxy, timeout, g_country))
+        if fixture is None and http is not None and google_maps_key and (not groups or 'all' in groups or 'platforms' in groups):
+            for f in sorted(active_families):
+                chosen_bind = bind or (bind6 if f == 6 and not proxy else '')
+                extra_records.extend(_check_google_maps_geolocation(http, f, chosen_bind, proxy, timeout, google_maps_key))
 
         intelligence = []
         if level >= 1 and (not groups or 'all' in groups or 'ai' in groups or 'geoip' in groups):
@@ -1327,6 +1422,7 @@ def main():
     groups = [g.strip() for g in os.environ.get('VPS_AUDIT_GROUPS', '').split(',') if g.strip()] or None
     services = [s.strip() for s in os.environ.get('VPS_AUDIT_SERVICES', '').split(',') if s.strip()] or None
     yt_lang = os.environ.get('VPS_AUDIT_YT_LANG', 'ru').strip() or 'ru'
+    google_maps_key = os.environ.get('VPS_AUDIT_GOOGLE_MAPS_KEY', '').strip()
     frames = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
     state = [0]
     def progress(done, total):
@@ -1341,7 +1437,7 @@ def main():
         {4: addr4, 6: addr6},
         lambda r: print(json.dumps(r, ensure_ascii=False, separators=(',', ':'))),
         progress, fixture, bind6=extra[0] if extra else '',
-        yt_lang=yt_lang, groups=groups, services=services,
+        yt_lang=yt_lang, groups=groups, services=services, google_maps_key=google_maps_key,
     )
     if live == '1':
         print('\r\033[K', end='', file=sys.stderr, flush=True)
