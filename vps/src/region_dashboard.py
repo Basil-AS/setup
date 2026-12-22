@@ -164,6 +164,90 @@ def _split_two_columns(rows, inner_width, header_line=None, gap=3):
         out.append(l_row + (" " * gap) + r_row if r_row else l_row.rstrip())
     return out
 
+def _ansi_clip(text, max_w):
+    text = str(text)
+    if max_w < 1:
+        return ""
+    if visible_width(text) <= max_w:
+        return text
+    if max_w == 1:
+        return "…"
+    budget = max_w - 1
+    out = []
+    used = 0
+    has_ansi = False
+    i = 0
+    n = len(text)
+    while i < n:
+        if text[i] == "\x1b":
+            m = ANSI_RE.match(text, i)
+            if m:
+                out.append(m.group(0))
+                has_ansi = True
+                i = m.end()
+                continue
+        cp = ord(text[i])
+        step = 2 if (0x1F1E6 <= cp <= 0x1F1FF and i + 1 < n and 0x1F1E6 <= ord(text[i + 1]) <= 0x1F1FF) else 1
+        piece = text[i:i + step]
+        pw = visible_width(piece)
+        if used + pw > budget:
+            break
+        out.append(piece)
+        used += pw
+        i += step
+    return "".join(out).rstrip() + "…" + ("\033[0m" if has_ansi else "")
+
+def _format_table(headers, rows, inner_width, allow_two_col=False, sep="  "):
+    if not rows:
+        return []
+    ncols = len(headers)
+    sep_w = visible_width(sep) * max(0, ncols - 1)
+    col_w = [
+        max([visible_width(headers[j])] + [visible_width(r[j]) for r in rows])
+        for j in range(ncols)
+    ]
+    while sum(col_w) + sep_w > inner_width:
+        candidates = [j for j in range(ncols) if col_w[j] > 6]
+        if not candidates:
+            candidates = [j for j in range(ncols) if col_w[j] > 3]
+        if not candidates:
+            break
+        widest = max(candidates, key=lambda j: col_w[j])
+        col_w[widest] -= 1
+    has_hdr = any(str(h).strip() for h in headers)
+    hdr_str = None
+    if has_hdr:
+        hdr_parts = []
+        for j, h in enumerate(headers):
+            clipped = paint(_ansi_clip(h, col_w[j]), "90")
+            hdr_parts.append(ansi_pad(clipped, col_w[j]) if j < ncols - 1 else clipped)
+        hdr_str = sep.join(hdr_parts).rstrip()
+    formatted = []
+    for r in rows:
+        parts = []
+        for j in range(ncols):
+            clipped = _ansi_clip(r[j], col_w[j])
+            parts.append(ansi_pad(clipped, col_w[j]) if j < ncols - 1 else clipped)
+        formatted.append(sep.join(parts).rstrip())
+    if allow_two_col and len(formatted) >= 4:
+        return _split_two_columns(formatted, inner_width, hdr_str)
+    return ([hdr_str] + formatted) if hdr_str else formatted
+
+def _count_services_label(n, lang):
+    if lang != "ru":
+        return f"{n} " + ("service" if n == 1 else "services")
+    rem100 = n % 100
+    rem10 = n % 10
+    if 11 <= rem100 <= 14:
+        word = "сервисов"
+    elif rem10 == 1:
+        word = "сервис"
+    elif 2 <= rem10 <= 4:
+        word = "сервиса"
+    else:
+        word = "сервисов"
+    return f"{n} {word}"
+
 def _avail_tag(avail_rows, lang):
     if not avail_rows:
         return "", None, ""
@@ -368,13 +452,7 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
     verdict_set = {verdict} if verdict else set(tied)
 
     inner = max(20, width - 4)
-    cell_w = 18 if len(view_fams) == 1 else (14 if width >= 84 else 11)
-    name_w = 21 if width >= 80 else 16
-
-    def _hdr_line(nw, cw):
-        return ansi_pad(paint(t("Сервис", "Service"), "90"), nw) + "".join(
-            ansi_pad(paint(f"IPv{f}", "90"), cw) for f in view_fams
-        ).rstrip()
+    svc_headers = [t("Сервис", "Service")] + [f"IPv{f}" for f in view_fams]
 
     attention_items = []
     regions_ok = 0
@@ -396,21 +474,19 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
             attention_items.append((lbl, fam, cell_txt, reason, sev))
 
     # 2. Build Google / Gemini / YouTube detailed card
-    google_lines = []
-    g_nw = 22 if width >= 78 else 17
-    g_cw = 20 if len(view_fams) == 1 and width >= 76 else (15 if width >= 84 else 12)
+    google_rows = []
 
     def _add_google_row(label, fam_getter, show_city=False):
         any_present = any(fam_getter(f) for f in view_fams)
         if not any_present:
             return
-        row_str = ansi_pad(label, g_nw)
+        cells = [label]
         for fam in view_fams:
             rs = fam_getter(fam)
             cell_txt, kind, reason = _method_cell(rs, verdict_set, flags, lang, show_city=show_city)
-            row_str += ansi_pad(cell_txt, g_cw)
+            cells.append(cell_txt)
             _track(label, fam, cell_txt, kind, reason)
-        google_lines.append(row_str.rstrip())
+        google_rows.append(cells)
 
     _add_google_row("Google Accounts", lambda f: by_svc_meth_fam[("google", "accounts_region")].get(f, []))
     _add_google_row("Google Terms", lambda f: by_svc_meth_fam[("google_terms", "country_version")].get(f, []))
@@ -420,7 +496,7 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
     _add_google_row("Gemini RPC (K4WWud)", lambda f: by_svc_meth_fam[("gemini", "rpc_location")].get(f, []), show_city=True)
     _add_google_row("Gemini HTML (Alpha-3)", lambda f: by_svc_meth_fam[("gemini", "html_alpha3")].get(f, []) + by_svc_meth_fam[("gemini", "web")].get(f, []))
     if "gemini_web_support" in by_svc_fam or "gemini_api_support" in by_svc_fam:
-        row_str = ansi_pad(t("Gemini списки", "Gemini Lists"), g_nw)
+        cells = [t("Gemini списки", "Gemini Lists")]
         for fam in view_fams:
             w_rs = by_svc_fam["gemini_web_support"].get(fam, [])
             a_rs = by_svc_fam["gemini_api_support"].get(fam, [])
@@ -431,8 +507,8 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
             if a_rs:
                 ok_a = any(r.get("feature_verified") for r in a_rs)
                 parts.append(paint("API ✓" if ok_a else "API ✕", "1;32" if ok_a else "1;31"))
-            row_str += ansi_pad(" · ".join(parts) if parts else paint("—", "90"), g_cw)
-        google_lines.append(row_str.rstrip())
+            cells.append(" · ".join(parts) if parts else paint("—", "90"))
+        google_rows.append(cells)
     _add_google_row("Gemini API", lambda f: by_svc_fam["gemini_api"].get(f, []))
     _add_google_row("Google AI Studio", lambda f: by_svc_fam["aistudio"].get(f, []))
     _add_google_row("NotebookLM", lambda f: by_svc_fam["notebooklm"].get(f, []))
@@ -448,45 +524,45 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
         _add_google_row(extra_lbl, lambda f, s=extra_g: by_svc_fam[s].get(f, []))
 
     # 3. Build AI Web + AI API card
-    ai_lines = []
+    ai_rows = []
     for svc, label in AI_WEB_ORDER + AI_API_ORDER:
         if svc not in by_svc_fam:
             continue
-        row_str = ansi_pad(label, name_w)
+        cells = [label]
         for fam in view_fams:
             cell_txt, kind, reason = _service_cell(by_svc_fam[svc].get(fam, []), verdict_set, flags, lang)
-            row_str += ansi_pad(cell_txt, cell_w)
+            cells.append(cell_txt)
             _track(label, fam, cell_txt, kind, reason)
-        ai_lines.append(row_str.rstrip())
+        ai_rows.append(cells)
 
     # 4. Build Core Platforms + ALL remaining services dynamically (zero lost services!)
-    core_lines = []
+    core_rows = []
     seen_rendered = set(GOOGLE_SERVICES) | AI_ALL_SET | set(geo_rows) | set(reg_rows) | set(cdn_rows) | set(EGRESS_LABELS) | {"netcoffee", "ipnet", "ipquery"}
     for svc, label in CORE_PLATFORM_ORDER:
         if svc not in by_svc_fam:
             continue
         seen_rendered.add(svc)
-        row_str = ansi_pad(label, name_w)
+        cells = [label]
         for fam in view_fams:
             cell_txt, kind, reason = _service_cell(by_svc_fam[svc].get(fam, []), verdict_set, flags, lang)
-            row_str += ansi_pad(cell_txt, cell_w)
+            cells.append(cell_txt)
             _track(label, fam, cell_txt, kind, reason)
-        core_lines.append(row_str.rstrip())
+        core_rows.append(cells)
 
     # Remaining services from CATALOG (every single regional media / extra service!)
     extra_svcs = sorted(
         (svc for svc in by_svc_fam if svc and svc not in seen_rendered),
         key=lambda s: (svc_labels.get(s, s).casefold(), s),
     )
-    regional_lines = []
+    regional_rows = []
     for svc in extra_svcs:
         label = svc_labels.get(svc, svc)
-        row_str = ansi_pad(label, name_w)
+        cells = [label]
         for fam in view_fams:
             cell_txt, kind, reason = _service_cell(by_svc_fam[svc].get(fam, []), verdict_set, flags, lang)
-            row_str += ansi_pad(cell_txt, cell_w)
+            cells.append(cell_txt)
             _track(label, fam, cell_txt, kind, reason)
-        regional_lines.append(row_str.rstrip())
+        regional_rows.append(cells)
 
     # 5. GeoIP Consensus, Cities & Network Registries (RDAP / RIPEstat)
     geo_ref = verdict or (geo_votes.most_common(1)[0][0] if geo_votes else "")
@@ -495,9 +571,7 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
     geo_limited = False
     geo_devs = defaultdict(list)
     geo_cities = Counter()
-    geo_all_lines = []
-    geo_nw = 17 if width >= 76 else 14
-    geo_cw = 14 if len(view_fams) == 1 else 10
+    geo_all_rows = []
     for svc, label in GEOIP_ORDER:
         if svc not in geo_rows:
             continue
@@ -505,11 +579,11 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
         all_lim = all(all(r.get("error") == "daily_limit" for r in svc_fams.get(f, [])) for f in view_fams if svc_fams.get(f))
         if all_lim and any(svc_fams.get(f) for f in view_fams):
             geo_limited = True
-            geo_all_lines.append(ansi_pad(label, geo_nw) + "".join(ansi_pad(paint("limit", "90"), geo_cw) for _ in view_fams).rstrip())
+            geo_all_rows.append([label] + [paint("limit", "90") for _ in view_fams])
             continue
         geo_total += 1
         found_ccs = []
-        row_str = ansi_pad(label, geo_nw)
+        cells = [label]
         for fam in view_fams:
             rs = svc_fams.get(fam, [])
             ccs = sorted({r["country"] for r in rs if r.get("country")})
@@ -523,32 +597,32 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
                 cell = paint(_cc_label(cc, flags), col)
                 if cts and len(view_fams) == 1:
                     cell += paint(f" · {cts[0]}", "90")
-                row_str += ansi_pad(cell, geo_cw + (10 if cts and len(view_fams) == 1 else 0))
+                cells.append(cell)
                 if geo_ref and cc != geo_ref:
                     geo_devs[(cc, fam)].append(label)
             else:
                 lim = any(r.get("error") == "daily_limit" for r in rs)
-                row_str += ansi_pad(paint("limit" if lim else "?", "90"), geo_cw)
-        geo_all_lines.append(row_str.rstrip())
+                cells.append(paint("limit" if lim else "?", "90"))
+        geo_all_rows.append(cells)
         if found_ccs and geo_ref and all(c == geo_ref for c in found_ccs):
             geo_agree += 1
 
     top_city = geo_cities.most_common(1)[0][0] if geo_cities else ""
 
-    reg_lines = []
+    reg_table_rows = []
     reg_country = {}
     for svc, label in REGISTRY_ORDER:
         if svc not in reg_rows:
             continue
-        row_str = ansi_pad(label, geo_nw)
+        cells = [label]
         for fam in view_fams:
             ccs = sorted({r["country"] for r in reg_rows[svc].get(fam, []) if r.get("country")})
             if ccs:
                 reg_country.setdefault(fam, ccs[0])
-                row_str += ansi_pad(paint(_cc_label(ccs[0], flags), "1"), geo_cw)
+                cells.append(paint(_cc_label(ccs[0], flags), "1"))
             else:
-                row_str += ansi_pad(paint("—", "90"), geo_cw)
-        reg_lines.append(row_str.rstrip())
+                cells.append(paint("—", "90"))
+        reg_table_rows.append(cells)
 
     # 6. Output Assembly
     output = []
@@ -558,13 +632,13 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
     # Header & Egress Routes Accent Block (┃)
     hdr_lines = []
     if ipregion_mode:
-        hdr_lines.append(paint("VPS Audit · IPRegion", "1;36") + paint("  v1.0.0", "90"))
+        hdr_lines.append(paint("VPS Audit · IPRegion", "1;36") + paint("  v1.0.1", "90"))
         hdr_lines.append("")
     multi_exit = False
     for fam in view_fams:
         ip_obs = exits_by_fam.get(fam, {})
         ips = sorted(ip_obs.keys())
-        if not ips and host_meta.get(f"ipv{fam}"):
+        if not ips and host_meta.get(f"ipv{fam}") not in (None, "", "unavailable", "unknown"):
             ips = [host_meta[f"ipv{fam}"]]
         if not ips:
             continue
@@ -616,53 +690,49 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
         output.append("")
 
     # Card 1: Google, Gemini & YouTube (all 7 methods)
-    if google_lines:
-        g_hdr = _hdr_line(g_nw, g_cw)
+    if google_rows:
         output.extend(render_card(
             "◈ " + t("GOOGLE, GEMINI И YOUTUBE", "GOOGLE, GEMINI & YOUTUBE"),
-            _split_two_columns(google_lines, inner, g_hdr) if len(view_fams) == 1 else ([g_hdr] + google_lines),
+            _format_table(svc_headers, google_rows, inner, allow_two_col=(len(view_fams) == 1)),
             width=width,
         ))
         output.append("")
 
     # Card 2: AI Web & API
-    if ai_lines:
-        a_hdr = _hdr_line(name_w, cell_w)
+    if ai_rows:
         output.extend(render_card(
             "◈ " + t("ИСКУССТВЕННЫЙ ИНТЕЛЛЕКТ — WEB И API", "AI SERVICES — WEB & API"),
-            _split_two_columns(ai_lines, inner, a_hdr),
+            _format_table(svc_headers, ai_rows, inner, allow_two_col=True),
             width=width,
         ))
         output.append("")
 
     # Card 3: Core Streaming, Media & Platforms
-    if core_lines:
-        c_hdr = _hdr_line(name_w, cell_w)
+    if core_rows:
         output.extend(render_card(
             "◈ " + t("СТРИМИНГ, МЕДИА И ПЛАТФОРМЫ", "STREAMING, MEDIA & PLATFORMS"),
-            _split_two_columns(core_lines, inner, c_hdr),
+            _format_table(svc_headers, core_rows, inner, allow_two_col=True),
             width=width,
         ))
         output.append("")
 
     # Card 4: Regional Streaming & All Remaining Services (100% coverage)
-    if regional_lines:
-        r_hdr = _hdr_line(name_w, cell_w)
+    if regional_rows:
         output.extend(render_card(
             "◈ " + t("РЕГИОНАЛЬНЫЕ СТРИМИНГИ И СЕРВИСЫ", "REGIONAL STREAMING & SERVICES"),
-            _split_two_columns(regional_lines, inner, r_hdr),
+            _format_table(svc_headers, regional_rows, inner, allow_two_col=True),
             width=width,
-            summary=paint(str(len(regional_lines)), "90"),
+            summary=paint(str(len(regional_rows)), "90"),
         ))
         output.append("")
 
     # Card 5: GeoIP Databases & Network Registries
-    if geo_total or geo_limited or reg_lines:
+    if geo_total or geo_limited or reg_table_rows:
         city_part = f" · {top_city}" if top_city else ""
         summary = paint(_cc_label(geo_ref, flags), "1") + paint(f" {geo_agree}/{geo_total}{city_part}", "90")
         g_lines = [progress_bar(geo_agree, max(geo_total, 1), max(10, inner), color="36")]
         if geoip_breakdown or verbose:
-            g_lines.extend(_split_two_columns(geo_all_lines, inner, _hdr_line(geo_nw, geo_cw)))
+            g_lines.extend(_format_table(svc_headers, geo_all_rows, inner, allow_two_col=True))
         else:
             if geo_devs:
                 for (cc, fam), names in sorted(geo_devs.items()):
@@ -673,9 +743,9 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
                 g_lines.append(paint("✓ " + t("Все базы GeoIP согласны", "Every GeoIP database agrees"), "1;32"))
             if geo_limited:
                 g_lines.append(paint(t("MaxMind: дневной лимит исчерпан", "MaxMind daily limit used up"), "90"))
-        if reg_lines:
+        if reg_table_rows:
             g_lines.append(paint(t("Реестры сетей:", "Network registries:"), "90"))
-            g_lines.extend(reg_lines)
+            g_lines.extend(_format_table(["", *([""] * len(view_fams))], reg_table_rows, inner, allow_two_col=False))
         output.extend(render_card("◈ " + t("БАЗЫ GEOIP И СЕТЕВЫЕ РЕЕСТРЫ", "GEOIP & NETWORK REGISTRIES"), g_lines, width=width, summary=summary))
         output.append("")
 
@@ -710,62 +780,65 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
                     t_parts.append(paint(k + " ?", "33"))
             rep_cdn_lines.append(f"{paint(f'IPv{fam}', '90')}  " + " · ".join(t_parts))
 
-    cdn_block = []
-    cdn_cw = 11 if flags else 8
+    cdn_table_rows = []
     for svc, label in CDN_ORDER:
         if svc not in cdn_rows:
             continue
-        row = ansi_pad(label, 16)
+        cells = [label]
         nodes = []
         for fam in view_fams:
             rs = cdn_rows[svc].get(fam, [])
             ec = next((r.get("edge_country") for r in rs if r.get("edge_country")), None)
             nd = next((r.get("node") or r.get("iata") for r in rs if r.get("node") or r.get("iata")), None)
-            row += ansi_pad(paint(_cc_label(ec, flags), "1") if ec else paint("?", "90"), cdn_cw)
+            cells.append(paint(_cc_label(ec, flags), "1") if ec else paint("?", "90"))
             nodes.append(paint(nd, "1") if nd else paint("?", "90"))
-        cdn_block.append(row + "  " + paint(" · ", "90").join(nodes))
+        cells.append(paint(" · ", "90").join(nodes))
+        cdn_table_rows.append(cells)
 
-    if rep_cdn_lines or cdn_block:
+    if rep_cdn_lines or cdn_table_rows:
         combined = list(rep_cdn_lines)
-        if cdn_block:
+        if cdn_table_rows:
             if combined:
                 combined.append("")
-            cdn_hdr = ansi_pad(paint("CDN", "90"), 16) + "".join(ansi_pad(paint(f"IPv{f}", "90"), cdn_cw) for f in view_fams) + "  " + paint(t("Узел / PoP", "Node / PoP"), "90")
-            combined.append(cdn_hdr)
-            combined.extend(cdn_block)
+            cdn_headers = ["CDN"] + [f"IPv{f}" for f in view_fams] + [t("Узел / PoP", "Node / PoP")]
+            combined.extend(_format_table(cdn_headers, cdn_table_rows, inner, allow_two_col=False))
         output.extend(render_card("◈ " + t("РЕПУТАЦИЯ IP, ПРИЗНАКИ И CDN УЗЛЫ", "IP REPUTATION, TRAITS & CDN"), combined, width=width))
         output.append("")
 
     # Card 7: Discrepancies & Notices (Attention)
     if show_attention and attention_items:
-        merged = defaultdict(list)
+        merged = defaultdict(dict)
         for svc_lbl, fam, cell_txt, reason, sev in attention_items:
-            merged[(svc_lbl, reason, sev)].append((fam, cell_txt))
+            merged[(svc_lbl, reason, sev)][fam] = cell_txt
         by_reason = defaultdict(list)
-        for (svc_lbl, reason, sev), fam_cells in merged.items():
-            fams_key = tuple(sorted(f for f, _ in fam_cells))
-            by_reason[(reason, fams_key, sev)].append((svc_lbl, fam_cells[0][1]))
+        for (svc_lbl, reason, sev), fam_map in merged.items():
+            fams_key = tuple(sorted(fam_map.keys()))
+            val_sig = tuple(strip_ansi(fam_map[f]) for f in fams_key)
+            by_reason[(reason, fams_key, sev, val_sig)].append((svc_lbl, fam_map))
 
-        att_nw = 20
-        att_cw = 14 if len(view_fams) == 1 else 10
-        att_lines = [_hdr_line(att_nw, att_cw) + "  " + paint(t("Причина", "Note"), "90")]
-        for (reason, fams_key, _sev), entries in sorted(by_reason.items(), key=lambda x: (len(x[1]) >= 4, x[0][2])):
+        att_headers = [t("Сервис", "Service")] + [f"IPv{f}" for f in view_fams] + [t("Причина", "Note")]
+        att_rows = []
+        att_details = {}
+        for (reason, _fams_key, _sev, _sig), entries in sorted(by_reason.items(), key=lambda x: (len(x[1]) >= 4, x[0][2])):
             if len(entries) >= 4:
-                lbl = paint(f"{len(entries)} " + t("сервисов", "services"), "1")
-                cell = entries[0][1]
-                row = ansi_pad(lbl, att_nw)
-                for fam in view_fams:
-                    row += ansi_pad(cell if fam in fams_key else paint("·", "90"), att_cw)
-                att_lines.append(f"{row}  {reason}:")
-                svc_list = ", ".join(s for s, _ in entries)
-                for chunk in wrap_cell(svc_list, max(12, width - 8))[:3]:
-                    att_lines.append("  " + paint(chunk, "90"))
+                lbl = paint(_count_services_label(len(entries), lang), "1")
+                fam_map = entries[0][1]
+                cells = [lbl] + [fam_map.get(f, paint("·", "90")) for f in view_fams] + [f"{reason}:"]
+                att_details[len(att_rows)] = ", ".join(s for s, _ in entries)
+                att_rows.append(cells)
             else:
-                for svc_lbl, cell in entries:
-                    row = ansi_pad(paint(svc_lbl, "1"), att_nw)
-                    for fam in view_fams:
-                        row += ansi_pad(cell if fam in fams_key else paint("·", "90"), att_cw)
-                    att_lines.append(f"{row}  {reason}")
+                for svc_lbl, fam_map in entries:
+                    cells = [paint(svc_lbl, "1")] + [fam_map.get(f, paint("·", "90")) for f in view_fams] + [reason]
+                    att_rows.append(cells)
+        formatted_att = _format_table(att_headers, att_rows, inner, allow_two_col=False)
+        att_lines = []
+        if formatted_att:
+            att_lines.append(formatted_att[0])
+            for idx, ln in enumerate(formatted_att[1:]):
+                att_lines.append(ln)
+                if idx in att_details:
+                    for chunk in wrap_cell(att_details[idx], max(12, inner - 2))[:3]:
+                        att_lines.append("  " + paint(chunk, "90"))
         output.extend(render_card("◈ " + t("РАСХОЖДЕНИЯ И ЗАМЕЧАНИЯ", "DISCREPANCIES & NOTICES"), att_lines, width=width, title_color="1;33"))
         output.append("")
 
@@ -783,6 +856,9 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
     return output
 
 def main():
+    import signal
+    if hasattr(signal, "SIGPIPE"):
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     probe_path, width_s, color_s, lang, verbose_s, emoji_s, mask_s, geo_bd_s, att_s, fams_s, meta_json, yt_lang, ipreg_s = sys.argv[1:14]
     records = []
     with open(probe_path, encoding="utf-8") as fp:

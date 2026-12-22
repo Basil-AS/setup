@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # VPS Audit: bounded, read-only-first Linux VPS inspection.
 set -u
-VERSION=1.0.0
+VERSION=1.0.1
 verbose=0; no_live=0; no_color=0; help_requested=0; started_seconds=$SECONDS
 original_locale="${LC_ALL:-${LC_MESSAGES:-${LANG:-C}}}"
 export LC_ALL=C
@@ -136,7 +136,7 @@ label_ru(){ case "$1" in
 'cgroup CPU max') echo 'Лимит CPU (cgroup)';;
 'cgroup memory max') echo 'Лимит памяти (cgroup)';;
 'Socket max RX/TX') echo 'Лимиты буферов RX / TX';;
-'TUN access (current UID)') echo 'Доступ к TUN текущего пользователя';;
+'TUN access (current UID)') echo 'Доступ к TUN (UID)';;
 'Bandwidth') echo 'Пропускная способность';;
 'Upload speed') echo 'Скорость отдачи';;
 'Proxy') echo 'Прокси';;
@@ -144,7 +144,7 @@ label_ru(){ case "$1" in
 'Browser') echo 'Браузер';;
 'Browser '*) echo "Браузер ${1#Browser }";;
 'Sysbench '*' thread(s)') echo "Sysbench · $(printf '%s' "$1" | awk '{print $2}') поток(ов)";;
-IPv[46]' reverse DNS (PTR)') echo "${1:0:4} · обратный DNS (PTR)";;
+IPv[46]' reverse DNS (PTR)') echo "${1:0:4} · PTR (rDNS)";;
 IPv[46]' BGP origin') echo "${1:0:4} · BGP / ASN";;
 IPv[46]' upload') echo "${1:0:4} · отдача";;
 IPv[46]' TCP upload') echo "${1:0:4} · TCP отдача";;
@@ -156,7 +156,7 @@ IPv[46]' iperf3 download') echo "${1:0:4} · iperf3 приём";;
 'OS') echo 'Операционная система';;
 'Kernel') echo 'Ядро Linux';;
 'Hypervisor') echo 'Виртуализация';;
-'CPU') echo 'Модель процессора (видимая)';;
+'CPU') echo 'Процессор';;
 'vCPU') echo 'Логические CPU';;
 'RAM') echo 'Оперативная память';;
 'CPU crypto instructions') echo 'Аппаратные инструкции';;
@@ -358,11 +358,14 @@ ui_card_title=''
 ui_close(){
  [ "$ui_table" -eq 1 ] || return 0
  ui_table=0
- local color=0 card_title=$ui_card_title
- ui_card_title=''
+ local color=0 card_title=$ui_card_title file=$ui_file
+ ui_card_title=''; ui_file=''
+ if [ -z "$file" ] || [ ! -f "$file" ]; then return 0; fi
  [ -z "$R" ] || color=1
- PYTHONIOENCODING=utf-8 python3 - "$UI_COLS" "$color" "$ui_file" "$verbose" "$card_title" "${ui_spec[@]}" <<'PYUI'
-import sys
+ PYTHONIOENCODING=utf-8 python3 - "$UI_COLS" "$color" "$file" "$verbose" "$card_title" "${ui_spec[@]}" <<'PYUI'
+import signal, sys
+if hasattr(signal, 'SIGPIPE'):
+    signal.signal(signal.SIGPIPE, signal.SIG_DFL)
 # BEGIN GENERATED TERMINAL UI
 # Shared terminal renderer (embedded into both standalone tools).
 import re, unicodedata
@@ -686,7 +689,7 @@ else:
     table.finish()
 PYUI
  local result=$?
- rm -f -- "$ui_file"; ui_file=''
+ rm -f -- "$file"
  return "$result"
 }
 ui_start(){
@@ -709,7 +712,7 @@ ui_heading(){
  ui_close
  printf '\n'
  if [ "$verbose" = 0 ] && ((UI_COLS>=48)); then
-  ui_card_title="$1"
+  ui_card_title="◈ $1"
  else
   ui_card_title=''
   ui_note "▌ $1" "$CY"
@@ -717,7 +720,7 @@ ui_heading(){
 }
 ui_flush_title(){
  if [ -n "$ui_card_title" ]; then
-  local t=$ui_card_title
+  local t=${ui_card_title#◈ }
   ui_card_title=''
   ui_note "▌ $t" "$CY"
  fi
@@ -728,8 +731,17 @@ headr(){
  ui_heading "${title^^}"
 }
 row(){
- local label=$1 val=$2 original=$2 color='' mark=''
- if [ "$lang" = ru ]; then label=$(label_ru "$label"); val=$(value_ru "$val"); else label=$(label_en "$label"); fi
+ local raw_label=$1 label=$1 val=$2 original=$2 color='' mark=''
+ if [ "$lang" = ru ]; then
+  label=$(label_ru "$label"); val=$(value_ru "$val")
+  case "$raw_label|$original" in
+   IPv[46]' forwarding|enabled') val='включена';;
+   'Capability '*'|enabled') val='включено';;
+   'Network namespace|available') val='доступны';;
+  esac
+ else
+  label=$(label_en "$label")
+ fi
  case "$original" in
   loaded|enabled|reachable|device_accessible|present) color=$GN; mark='✓ ';;
   available) color=$CN; mark='○ ';;
@@ -750,8 +762,6 @@ ui_state(){
 ui_inventory(){
  # 2 or 3 item/status pairs on a single row; all original statuses stay in JSON.
  local kind=$1 names=$2 m status args=() n=1 i headers=()
- ui_close
- ui_flush_title
  if [ "$verbose" = 0 ]; then
   local loaded="" ready="" absent=""
   for m in $names; do
@@ -759,11 +769,18 @@ ui_inventory(){
    rec "${kind}_$m" "$status"
    case "$status" in loaded|enabled) loaded+=" $m";; available) ready+=" $m";; *) absent+=" $m";; esac
   done
-  [ -z "$loaded" ] || ui_note "✓ ${loaded# }" "$GN"
-  [ -z "$ready" ] || ui_note "○ ${ready# }" "$CN"
-  [ -z "$absent" ] || ui_note "— ${absent# }" "$DM"
+  if [ "$kind" = module ]; then
+   [ -z "$loaded" ] || { ui_kv; ui_cells "$(say 'Модули (загружены)' 'Modules (loaded)')" "" "✓ ${loaded# }" "$GN"; }
+   [ -z "$ready" ] || { ui_kv; ui_cells "$(say 'Модули (доступны)' 'Modules (available)')" "" "○ ${ready# }" "$CN"; }
+   [ -n "$loaded$ready" ] || [ -z "$absent" ] || { ui_kv; ui_cells "$(say 'Модули (не найдены)' 'Modules (absent)')" "" "— ${absent# }" "$DM"; }
+  else
+   [ -z "$ready" ] || { ui_kv; ui_cells "$(say 'Утилиты (доступны)' 'Tools (installed)')" "" "✓ ${ready# }" "$GN"; }
+   [ -z "$absent" ] || { ui_kv; ui_cells "$(say 'Утилиты (не найдены)' 'Tools (not found)')" "" "— ${absent# }" "$DM"; }
+  fi
   return 0
  fi
+ ui_close
+ ui_flush_title
  ((UI_COLS>=75)) && n=2
  ((UI_COLS>=106)) && n=3
  for ((i=0;i<n;i++)); do headers+=("$(say "$([ "$kind" = module ] && echo 'Модуль' || echo 'Утилита')" "$([ "$kind" = module ] && echo 'Module' || echo 'Tool')")" 23 14 "$(say 'Статус' 'Status')" 7 6); done
@@ -903,13 +920,14 @@ run_wizard(){
      if ((rc==0)); then case "$REPLY" in 2) mode=standard; profile_default=2;;3) mode=quick; profile_default=1;; esac; fi
     fi;;
    5)
-    ui_card_title="$(say 'ПАРАМЕТРЫ ЗАПУСКА' 'RUN CONFIGURATION')"
+    ui_card_title="◈ $(say 'ПАРАМЕТРЫ ЗАПУСКА' 'RUN CONFIGURATION')"
     ui_start "$(say 'Параметр' 'Parameter')" 25 14 "$(say 'Значение' 'Value')" 30 12
     ui_cells "$(say 'Режим' 'Profile')" "" "$(profile_name)" "$CN"
     ui_cells "IP" "" "IPv${family_filter:-4 + IPv6}" ""
     ui_cells "$(say 'Сервисы' 'Services')" "" "$(services_name)" ""
     ui_cells "$(say 'Оформление' 'Display')" "" "$([ "$emoji" = 1 ] && say 'флаги стран вкл' 'country flags on' || say 'ASCII/текст' 'plain') · $([ "$mask_ip" = 1 ] && say 'IP скрыт' 'IP masked' || say 'IP открыт' 'IP shown')" ""
     cfg_block=$(ui_close)
+    rm -f -- "$ui_file"; ui_table=0; ui_file=''; ui_card_title=''
     cfg_rows=$(printf '%s\n' "$cfg_block" | wc -l)
     printf '\n%s\n' "$cfg_block" >&9
     choose_tty "$(say '05 / ГОТОВО К ЗАПУСКУ' '05 / READY TO START')" "$step5_default" \
@@ -1063,7 +1081,7 @@ if [[ "$up" =~ ^[0-9]+$ ]]; then
 else row 'Uptime' unknown; fi
 row 'Architecture' "$(uname -m)"
 swap_usage=$(awk '/SwapTotal:/ {total=$2} /SwapFree:/ {free=$2} END {printf "%.1f / %.1f GiB",(total-free)/1048576,total/1048576}' /proc/meminfo)
-row "$(say 'Swap (занято / всего)' 'Swap (used / total)')" "$swap_usage"; rec swap_usage "$swap_usage"
+row "$(say 'Подкачка (Swap)' 'Swap (used / total)')" "$swap_usage"; rec swap_usage "$swap_usage"
 steal_pct=$(LC_ALL=C vmstat 1 2 2>/dev/null | awk 'NR==2 {for(i=1;i<=NF;i++) if($i=="st") col=i} NR>2 && col {v=$col} END {print v}' || true)
 if [[ "$steal_pct" =~ ^[0-9]+([.][0-9]+)?$ ]]; then
  row 'CPU steal (sample)' "$steal_pct%"
@@ -1084,7 +1102,7 @@ if has lsblk; then
 fi
 row "$(say 'Файловая система' 'Filesystem')" "$(df -hT / 2>/dev/null | tail -1 | awk '{printf "%s / %s", $2,$5}')"
 disk_usage=$(df -hP / 2>/dev/null | awk 'END {print $3 " / " $2 " (" $5 ")"}')
-row "$(say 'Корневой раздел (занято / всего)' 'Root filesystem (used / total)')" "$disk_usage"; rec root_usage "$disk_usage"
+row "$(say 'Корневой раздел' 'Root filesystem (used / total)')" "$disk_usage"; rec root_usage "$disk_usage"
 mem_usage=$(awk '/MemTotal:/ {total=$2} /MemAvailable:/ {avail=$2} END {if(avail!="") printf "%.1f / %.1f GiB",(total-avail)/1048576,total/1048576}' /proc/meminfo)
 row "$(say 'ОЗУ (занято / всего)' 'RAM (used / total)')" "$mem_usage"; rec mem_usage "$mem_usage"
 
@@ -1097,7 +1115,6 @@ if has ip && has ethtool; then
   rec nic_driver "$driver"
  fi
 fi
-ui_close
 if profile_heavy; then
  if has fio && has jq; then
   available_kib=$(df -Pk /var/tmp 2>/dev/null | awk 'END {print $4}')
@@ -1113,7 +1130,7 @@ if profile_heavy; then
  else row 'Disk benchmark' 'fio/jq missing'; fi
 fi
 headr 03 'VPN / KERNEL FEATURES'
-ui_note "$(say '✓ загружен · ○ доступен · — не обнаружен' '✓ loaded · ○ available · — not detected')" "$DM"
+[ "$verbose" = 0 ] || ui_note "$(say '✓ загружен · ○ доступен · — не обнаружен' '✓ loaded · ○ available · — not detected')" "$DM"
 ui_inventory module 'wireguard amneziawg tun udp_tunnel ip6_udp_tunnel chacha20poly1305 libchacha20poly1305 nf_tables nf_conntrack nf_nat nf_tproxy_ipv4 nf_tproxy_ipv6 xt_TPROXY xt_socket xt_MASQUERADE tcp_bbr sch_fq sch_cake tls xfrm_user af_key esp4 esp6 ah4 ah6 ip6_tunnel ip_tunnel sit vxlan ip_set br_netfilter veth'
 row 'TUN character device' "$(test -c /dev/net/tun && echo present || echo unavailable)"
 for f in 4 6; do
@@ -1344,8 +1361,7 @@ if has ping; then
  ui_close
 fi
 if profile_at_least_standard && has dig && [ -z "$proxy" ]; then
- ui_close
- ui_note "$(say 'DNS · контрольные запросы к резолверам' 'DNS · resolver control queries')" "$CY"
+ ui_heading "$(say 'DNS · КОНТРОЛЬНЫЕ РЕЗОЛВЕРЫ' 'DNS · RESOLVER QUERIES')"
  ui_start "$(say 'Резолвер' 'Resolver')" 25 14 "$(say 'Протокол' 'Protocol')" 10 5 "$(say 'Ответ' 'Response')" 40 14
  for entry in '4 8.8.8.8 id.server CH TXT' '4 208.67.222.222 which.opendns.com IN TXT' '6 2001:4860:4860::8888 id.server CH TXT'; do
   read -r fam host qname class qtype <<< "$entry"
@@ -1354,7 +1370,7 @@ if profile_at_least_standard && has dig && [ -z "$proxy" ]; then
    args=(); [ "$proto" != TCP ] || args+=(+tcp)
    # A named bind interface cannot be passed to dig -b; skip rather than leak via default route.
    [ -z "$bind" ] || continue
-   answer=$(dig "-$fam" "@$host" "$qname" "$qtype" "$class" +time=2 +tries=1 +short "${args[@]}" 2>/dev/null | head -3 | paste -sd ' ' -)
+   answer=$(dig "-$fam" "@$host" "$qname" "$qtype" "$class" +time=2 +tries=1 +short "${args[@]}" 2>/dev/null | grep -v '^;;' | head -3 | paste -sd ' ' -)
    ui_cells "$host" "" "$proto" "" "${answer:-—}" "$([ -n "$answer" ] || printf '%s' "$YL")"
    rec "dns_control_${fam}_${proto}_$host" "${answer:-unknown}"
   done
@@ -1363,7 +1379,6 @@ if profile_at_least_standard && has dig && [ -z "$proxy" ]; then
 fi
 if profile_heavy && has curl; then
  declare -A dl=() ul=()
- ui_note "$(say 'HTTP: Cloudflare, короткий тест, не эквивалент iPerf3.' 'HTTP: Cloudflare, short burst, not equivalent to iPerf3.')" "$DM"
  for fam in "${families[@]}"; do
   ui_progress "$(say 'Приём' 'Download') · IPv$fam"
   result=$(curl_probe "-$fam" -fsS --max-time 15 -o /dev/null -w '%{http_code} %{speed_download}' "https://speed.cloudflare.com/__down?bytes=$dl_bytes" 2>/dev/null) || result=
@@ -1393,6 +1408,7 @@ if profile_heavy && has curl; then
   fi
   rm -f -- "$payload"
  fi
+ ui_heading "$(say 'СКОРОСТЬ КАНАЛА · CLOUDFLARE' 'HTTP THROUGHPUT · CLOUDFLARE')"
  ui_start IP 7 4 "$(say '↑ Мбит/с' '↑ Mbps')" 12 8 "$(say '↓ Мбит/с' '↓ Mbps')" 12 8 "$(say 'Лимит ↑ / ↓' 'Limit ↑ / ↓')" 23 12
  for fam in "${families[@]}"; do
   upload=${ul[$fam]:-—}; download=${dl[$fam]:-—}
@@ -1402,8 +1418,10 @@ if profile_heavy && has curl; then
   ui_cells "IPv$fam" "" "$upload" "$up_color" "$download" "$down_color" "$up_mib MiB / $((dl_bytes/1000000)) MB" ""
  done
  ui_close
+ [ "$verbose" = 0 ] || ui_note "$(say 'HTTP: Cloudflare, короткий тест, не эквивалент iPerf3.' 'HTTP: Cloudflare, short burst, not equivalent to iPerf3.')" "$DM"
 fi
 if [ -n "$iperf_target" ]; then
+ [ "$ui_table" -eq 1 ] || [ -n "$ui_card_title" ] || ui_heading "$(say 'ПРОВЕРКА ИНТЕРНЕТ-СВЯЗНОСТИ' 'CONNECTIVITY CHECKS')"
  if ! profile_heavy; then
   row iperf3 'skipped (--full)'
  elif ! has iperf3 || ! has jq; then
@@ -1443,6 +1461,7 @@ if [ -n "$iperf_target" ]; then
  fi
 fi
 if has curl && profile_at_least_standard && [ "$services_level" != none ]; then
+  [ "$ui_table" -eq 1 ] || [ -n "$ui_card_title" ] || ui_heading "$(say 'ПРОВЕРКА ИНТЕРНЕТ-СВЯЗНОСТИ' 'CONNECTIVITY CHECKS')"
   probe_sites=(
     'Google|https://www.google.com/generate_204|204'
     'Apple|https://captive.apple.com/hotspot-detect.html|200'
@@ -1461,7 +1480,7 @@ if has curl && profile_at_least_standard && [ "$services_level" != none ]; then
     rec "connectivity_$fam" "$name:$response:$outcome"
    done
   done
-  row 'Сетевые контрольные точки' "$healthy/$checked $(say "ожидаемых HTTP-ответов" "expected HTTP responses")"
+  row "$(say 'Контрольные точки HTTP' 'Connectivity endpoints')" "$healthy/$checked $(say "ожидаемых HTTP-ответов" "expected HTTP responses")"
 fi
 if [ -n "$speedtest_region" ]; then
  ui_close
@@ -1605,7 +1624,12 @@ except (ValueError,TypeError,AttributeError): print("\t")')
  done
 fi
 if [ "$ipregion_mode" = 0 ]; then
- headr 07 'IP REPUTATION / SERVICES'
+ ui_close
+ if [ "$verbose" = 1 ] || [ "$services_level" = none ] || [ -n "$proxy$bind" ] || { profile_heavy && has dig && selected 4; }; then
+  headr 07 'IP REPUTATION / SERVICES'
+ else
+  printf '\n'
+ fi
 fi
 if [ -n "$proxy" ]; then row Proxy "SOCKS5: target IP family may be selected by proxy"; rec proxy_family "unverified"; fi
 if [ -n "$bind" ]; then row Interface "selected (local routing must support binding)"; fi
@@ -1853,7 +1877,7 @@ CATALOG = [
    headers=('Content-Type: application/x-www-form-urlencoded;charset=UTF-8', 'Accept-Language: en-US', 'User-Agent: Mozilla/5.0')),
  P('gemini', 'Gemini', 'html_alpha3', 'https://gemini.google.com/', 'regex', n=1, path=r',2,1,200,"([A-Z]{3})"', headers=('User-Agent: Mozilla/5.0',)),
  P('google_terms', 'Google Terms', 'country_version', 'https://policies.google.com/terms?hl=en', 'terms', 'service_region', 1),
- P('google_search', 'Google Search', 'homepage_footer', 'https://www.google.com/?hl=en', 'footer', n=2, headers=('User-Agent: Mozilla/5.0', 'Accept-Language: en-US')),
+ P('google_search', 'Google Search', 'homepage_footer', 'https://www.google.com/?hl=en', 'footer', n=2, headers=('User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', 'Cookie: SOCS=CAI', 'Accept-Language: en-US')),
  P('google_search', 'Google Search', 'serp_ip_location', 'https://www.google.com/search?q=weather&hl=en&pws=0', 'serp', n=2, headers=('User-Agent: Mozilla/5.0', 'Accept-Language: en-US')),
  P('google_play', 'Google Play', 'footer', 'https://play.google.com/store?hl=en', 'play', n=2, headers=('Cookie: SOCS=CAI',)),
  P('chatgpt', 'ChatGPT', 'bootstrap_region', 'https://ab.chatgpt.com/v1/initialize', 'json', n=1, path='derived_fields.country', data='{}', headers=('Content-Type: application/json', 'Statsig-Api-Key: client-zUdXdSTygXJdzoE0sWTkP8GKTVsUMF2IRM7ShVO2JAG')),
@@ -2053,7 +2077,12 @@ for s, l, u in [
  ('minimax', 'MiniMax', 'https://www.minimax.io/'), ('doubao', 'Doubao', 'https://www.doubao.com/'),
 ]:
     lvl = 2 if s in ('instagram', 'google_maps') else 3
-    hdrs = ('Sec-Fetch-Mode: navigate', 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8') if s == 'facebook' else ()
+    if s == 'facebook':
+        hdrs = ('Sec-Fetch-Mode: navigate', 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8')
+    elif s == 'google_maps':
+        hdrs = ('Cookie: SOCS=CAI', 'Accept-Language: en-US')
+    else:
+        hdrs = ()
     CATALOG.append(P(s, l, 'landing', u, 'http', 'availability', lvl, headers=hdrs))
 
 # Direct product metadata, not language selectors or third-party GeoIP.
@@ -2077,9 +2106,9 @@ CATALOG += [
  P('primevideo', 'Prime Video', 'current_country', 'https://www.primevideo.com/', 'field', path='currentCountryCode'),
  P('netflix', 'Netflix', 'request_country', 'https://www.netflix.com/', 'regex', path=r'"requestCountry"\s*:\s*\{\s*"id"\s*:\s*"([A-Z]{2})"'),
  P('google_search', 'Google Search', 'search_context', 'https://www.google.com/search?q=weather&hl=en&pws=0', 'country_context', n=2, headers=('Cookie: SOCS=CAI',)),
+ P('google_maps', 'Google Maps', 'app_options', 'https://www.google.com/maps?hl=en', 'maps_options', 'service_region', 2, headers=('Cookie: SOCS=CAI', 'Accept-Language: en-US')),
  P('aistudio', 'Google AI Studio', 'request_context', 'https://aistudio.google.com/', 'country_context', n=2),
  P('notebooklm', 'NotebookLM', 'request_context', 'https://notebooklm.google.com/', 'country_context', n=2),
- P('google_search', 'Google Search', 'homepage_geo', 'https://www.google.com/', 'footer', n=2, headers=('Cookie: SOCS=CAI',)),
  P('sbs', 'SBS on Demand', 'network_context', 'https://www.sbs.com.au/api/v3/network?context=odwebsite', 'field', n=3, path='country_code'),
 ]
 
@@ -2163,6 +2192,33 @@ def youtube_node_iata(node):
             return m.group(1).upper()
     return None
 
+def _maps_options_info(body):
+    m = re.search(r'window\.APP_OPTIONS\s*=\s*(\[.+?\]);\s*window\.APP_INITIALIZATION_STATE\s*=', body, re.S)
+    if m:
+        arr = decode(m.group(1))
+        if isinstance(arr, list) and len(arr) > 8 and isinstance(arr[8], list) and len(arr[8]) >= 2:
+            code_raw = arr[8][1]
+            name_raw = arr[8][2] if len(arr[8]) >= 3 else None
+            if isinstance(code_raw, str) and country(code_raw):
+                return country(code_raw), False
+            if isinstance(name_raw, str) and country(name_raw):
+                return country(name_raw), False
+            if code_raw is None and isinstance(name_raw, str) and name_raw.strip().casefold() in ('global', 'weltweit', 'мир', 'world'):
+                return None, True
+    m2 = re.search(r'APP_OPTIONS\s*=\s*\[.{0,12000}?\["[a-zA-Z-]+",\s*(null|"[A-Za-z]{2}"),\s*"([^"]{2,60})"\]', body, re.S)
+    if m2:
+        code_tok, name_tok = m2.group(1), m2.group(2)
+        if code_tok != 'null':
+            cc = country(code_tok.strip('"'))
+            if cc:
+                return cc, False
+        cc = country(name_tok)
+        if cc:
+            return cc, False
+        if code_tok == 'null' and name_tok.strip().casefold() in ('global', 'weltweit', 'мир', 'world'):
+            return None, True
+    return None, False
+
 def extract(p, body, headers, effective=None):
     val = city = node = iata = edge_country = None
     obj = decode(body)
@@ -2217,6 +2273,8 @@ def extract(p, body, headers, effective=None):
         val = match(p.path, headers)
     elif p.parser == 'plain':
         val = body.strip()
+    elif p.parser == 'maps_options':
+        val, _ = _maps_options_info(body)
     elif p.parser == 'rpc':
         locations = set()
         for line in body.splitlines():
@@ -2244,7 +2302,18 @@ def extract(p, body, headers, effective=None):
         elif p.parser == 'footer':
             val = ' '.join(' '.join(page.footer).split())
             if not country(val):
-                val = match(r'<(?:div|span)[^>]*class=["\'][^"\']*\buU7dJb\b[^"\']*["\'][^>]*>\s*([^<>]+)', body)
+                m_ci = re.search(
+                    r'role=["\']contentinfo["\'][^>]*>(?:\s*<style\b[^>]*>.*?</style>)*\s*<div(?![^>]*\bjscontroller=)[^>]*>\s*([^<>]{2,80}?)\s*</div>',
+                    body, re.I | re.S,
+                )
+                if m_ci and country(m_ci.group(1)):
+                    val = m_ci.group(1)
+            if not country(val):
+                val = match(r'<(?:div|span)[^>]*class=["\'][^"\']*\b(?:O3yKUb|uU7dJb)\b[^"\']*["\'][^>]*>\s*([^<>]+)', body)
+            if not country(val):
+                utm_cc = match(r'utm_source=google-([A-Za-z]{2})\b', body)
+                if utm_cc and utm_cc.upper() != 'ZZ':
+                    val = utm_cc.upper()
         elif p.parser == 'terms':
             candidates = set()
             for near in re.split(r'Country version:\s*', txt, flags=re.I)[1:]:
@@ -2580,6 +2649,8 @@ def classify(p, family, code, body, headers, error=None, ms=None, effective=None
         if p.service.startswith('google') and (
             'value="ZZ"' in body or "value='ZZ'" in body
             or 'Unknown Region' in body
+            or (p.parser == 'footer' and bool(re.search(r'utm_source=google-ZZ\b', body, re.I)))
+            or (p.parser == 'maps_options' and _maps_options_info(body)[1])
         ):
             r['unrecognized_region'] = 'ZZ'
             r['error'] = 'google_unknown_region_zz'
@@ -3562,6 +3633,90 @@ def _split_two_columns(rows, inner_width, header_line=None, gap=3):
         out.append(l_row + (" " * gap) + r_row if r_row else l_row.rstrip())
     return out
 
+def _ansi_clip(text, max_w):
+    text = str(text)
+    if max_w < 1:
+        return ""
+    if visible_width(text) <= max_w:
+        return text
+    if max_w == 1:
+        return "…"
+    budget = max_w - 1
+    out = []
+    used = 0
+    has_ansi = False
+    i = 0
+    n = len(text)
+    while i < n:
+        if text[i] == "\x1b":
+            m = ANSI_RE.match(text, i)
+            if m:
+                out.append(m.group(0))
+                has_ansi = True
+                i = m.end()
+                continue
+        cp = ord(text[i])
+        step = 2 if (0x1F1E6 <= cp <= 0x1F1FF and i + 1 < n and 0x1F1E6 <= ord(text[i + 1]) <= 0x1F1FF) else 1
+        piece = text[i:i + step]
+        pw = visible_width(piece)
+        if used + pw > budget:
+            break
+        out.append(piece)
+        used += pw
+        i += step
+    return "".join(out).rstrip() + "…" + ("\033[0m" if has_ansi else "")
+
+def _format_table(headers, rows, inner_width, allow_two_col=False, sep="  "):
+    if not rows:
+        return []
+    ncols = len(headers)
+    sep_w = visible_width(sep) * max(0, ncols - 1)
+    col_w = [
+        max([visible_width(headers[j])] + [visible_width(r[j]) for r in rows])
+        for j in range(ncols)
+    ]
+    while sum(col_w) + sep_w > inner_width:
+        candidates = [j for j in range(ncols) if col_w[j] > 6]
+        if not candidates:
+            candidates = [j for j in range(ncols) if col_w[j] > 3]
+        if not candidates:
+            break
+        widest = max(candidates, key=lambda j: col_w[j])
+        col_w[widest] -= 1
+    has_hdr = any(str(h).strip() for h in headers)
+    hdr_str = None
+    if has_hdr:
+        hdr_parts = []
+        for j, h in enumerate(headers):
+            clipped = paint(_ansi_clip(h, col_w[j]), "90")
+            hdr_parts.append(ansi_pad(clipped, col_w[j]) if j < ncols - 1 else clipped)
+        hdr_str = sep.join(hdr_parts).rstrip()
+    formatted = []
+    for r in rows:
+        parts = []
+        for j in range(ncols):
+            clipped = _ansi_clip(r[j], col_w[j])
+            parts.append(ansi_pad(clipped, col_w[j]) if j < ncols - 1 else clipped)
+        formatted.append(sep.join(parts).rstrip())
+    if allow_two_col and len(formatted) >= 4:
+        return _split_two_columns(formatted, inner_width, hdr_str)
+    return ([hdr_str] + formatted) if hdr_str else formatted
+
+def _count_services_label(n, lang):
+    if lang != "ru":
+        return f"{n} " + ("service" if n == 1 else "services")
+    rem100 = n % 100
+    rem10 = n % 10
+    if 11 <= rem100 <= 14:
+        word = "сервисов"
+    elif rem10 == 1:
+        word = "сервис"
+    elif 2 <= rem10 <= 4:
+        word = "сервиса"
+    else:
+        word = "сервисов"
+    return f"{n} {word}"
+
 def _avail_tag(avail_rows, lang):
     if not avail_rows:
         return "", None, ""
@@ -3766,13 +3921,7 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
     verdict_set = {verdict} if verdict else set(tied)
 
     inner = max(20, width - 4)
-    cell_w = 18 if len(view_fams) == 1 else (14 if width >= 84 else 11)
-    name_w = 21 if width >= 80 else 16
-
-    def _hdr_line(nw, cw):
-        return ansi_pad(paint(t("Сервис", "Service"), "90"), nw) + "".join(
-            ansi_pad(paint(f"IPv{f}", "90"), cw) for f in view_fams
-        ).rstrip()
+    svc_headers = [t("Сервис", "Service")] + [f"IPv{f}" for f in view_fams]
 
     attention_items = []
     regions_ok = 0
@@ -3794,21 +3943,19 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
             attention_items.append((lbl, fam, cell_txt, reason, sev))
 
     # 2. Build Google / Gemini / YouTube detailed card
-    google_lines = []
-    g_nw = 22 if width >= 78 else 17
-    g_cw = 20 if len(view_fams) == 1 and width >= 76 else (15 if width >= 84 else 12)
+    google_rows = []
 
     def _add_google_row(label, fam_getter, show_city=False):
         any_present = any(fam_getter(f) for f in view_fams)
         if not any_present:
             return
-        row_str = ansi_pad(label, g_nw)
+        cells = [label]
         for fam in view_fams:
             rs = fam_getter(fam)
             cell_txt, kind, reason = _method_cell(rs, verdict_set, flags, lang, show_city=show_city)
-            row_str += ansi_pad(cell_txt, g_cw)
+            cells.append(cell_txt)
             _track(label, fam, cell_txt, kind, reason)
-        google_lines.append(row_str.rstrip())
+        google_rows.append(cells)
 
     _add_google_row("Google Accounts", lambda f: by_svc_meth_fam[("google", "accounts_region")].get(f, []))
     _add_google_row("Google Terms", lambda f: by_svc_meth_fam[("google_terms", "country_version")].get(f, []))
@@ -3818,7 +3965,7 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
     _add_google_row("Gemini RPC (K4WWud)", lambda f: by_svc_meth_fam[("gemini", "rpc_location")].get(f, []), show_city=True)
     _add_google_row("Gemini HTML (Alpha-3)", lambda f: by_svc_meth_fam[("gemini", "html_alpha3")].get(f, []) + by_svc_meth_fam[("gemini", "web")].get(f, []))
     if "gemini_web_support" in by_svc_fam or "gemini_api_support" in by_svc_fam:
-        row_str = ansi_pad(t("Gemini списки", "Gemini Lists"), g_nw)
+        cells = [t("Gemini списки", "Gemini Lists")]
         for fam in view_fams:
             w_rs = by_svc_fam["gemini_web_support"].get(fam, [])
             a_rs = by_svc_fam["gemini_api_support"].get(fam, [])
@@ -3829,8 +3976,8 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
             if a_rs:
                 ok_a = any(r.get("feature_verified") for r in a_rs)
                 parts.append(paint("API ✓" if ok_a else "API ✕", "1;32" if ok_a else "1;31"))
-            row_str += ansi_pad(" · ".join(parts) if parts else paint("—", "90"), g_cw)
-        google_lines.append(row_str.rstrip())
+            cells.append(" · ".join(parts) if parts else paint("—", "90"))
+        google_rows.append(cells)
     _add_google_row("Gemini API", lambda f: by_svc_fam["gemini_api"].get(f, []))
     _add_google_row("Google AI Studio", lambda f: by_svc_fam["aistudio"].get(f, []))
     _add_google_row("NotebookLM", lambda f: by_svc_fam["notebooklm"].get(f, []))
@@ -3846,45 +3993,45 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
         _add_google_row(extra_lbl, lambda f, s=extra_g: by_svc_fam[s].get(f, []))
 
     # 3. Build AI Web + AI API card
-    ai_lines = []
+    ai_rows = []
     for svc, label in AI_WEB_ORDER + AI_API_ORDER:
         if svc not in by_svc_fam:
             continue
-        row_str = ansi_pad(label, name_w)
+        cells = [label]
         for fam in view_fams:
             cell_txt, kind, reason = _service_cell(by_svc_fam[svc].get(fam, []), verdict_set, flags, lang)
-            row_str += ansi_pad(cell_txt, cell_w)
+            cells.append(cell_txt)
             _track(label, fam, cell_txt, kind, reason)
-        ai_lines.append(row_str.rstrip())
+        ai_rows.append(cells)
 
     # 4. Build Core Platforms + ALL remaining services dynamically (zero lost services!)
-    core_lines = []
+    core_rows = []
     seen_rendered = set(GOOGLE_SERVICES) | AI_ALL_SET | set(geo_rows) | set(reg_rows) | set(cdn_rows) | set(EGRESS_LABELS) | {"netcoffee", "ipnet", "ipquery"}
     for svc, label in CORE_PLATFORM_ORDER:
         if svc not in by_svc_fam:
             continue
         seen_rendered.add(svc)
-        row_str = ansi_pad(label, name_w)
+        cells = [label]
         for fam in view_fams:
             cell_txt, kind, reason = _service_cell(by_svc_fam[svc].get(fam, []), verdict_set, flags, lang)
-            row_str += ansi_pad(cell_txt, cell_w)
+            cells.append(cell_txt)
             _track(label, fam, cell_txt, kind, reason)
-        core_lines.append(row_str.rstrip())
+        core_rows.append(cells)
 
     # Remaining services from CATALOG (every single regional media / extra service!)
     extra_svcs = sorted(
         (svc for svc in by_svc_fam if svc and svc not in seen_rendered),
         key=lambda s: (svc_labels.get(s, s).casefold(), s),
     )
-    regional_lines = []
+    regional_rows = []
     for svc in extra_svcs:
         label = svc_labels.get(svc, svc)
-        row_str = ansi_pad(label, name_w)
+        cells = [label]
         for fam in view_fams:
             cell_txt, kind, reason = _service_cell(by_svc_fam[svc].get(fam, []), verdict_set, flags, lang)
-            row_str += ansi_pad(cell_txt, cell_w)
+            cells.append(cell_txt)
             _track(label, fam, cell_txt, kind, reason)
-        regional_lines.append(row_str.rstrip())
+        regional_rows.append(cells)
 
     # 5. GeoIP Consensus, Cities & Network Registries (RDAP / RIPEstat)
     geo_ref = verdict or (geo_votes.most_common(1)[0][0] if geo_votes else "")
@@ -3893,9 +4040,7 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
     geo_limited = False
     geo_devs = defaultdict(list)
     geo_cities = Counter()
-    geo_all_lines = []
-    geo_nw = 17 if width >= 76 else 14
-    geo_cw = 14 if len(view_fams) == 1 else 10
+    geo_all_rows = []
     for svc, label in GEOIP_ORDER:
         if svc not in geo_rows:
             continue
@@ -3903,11 +4048,11 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
         all_lim = all(all(r.get("error") == "daily_limit" for r in svc_fams.get(f, [])) for f in view_fams if svc_fams.get(f))
         if all_lim and any(svc_fams.get(f) for f in view_fams):
             geo_limited = True
-            geo_all_lines.append(ansi_pad(label, geo_nw) + "".join(ansi_pad(paint("limit", "90"), geo_cw) for _ in view_fams).rstrip())
+            geo_all_rows.append([label] + [paint("limit", "90") for _ in view_fams])
             continue
         geo_total += 1
         found_ccs = []
-        row_str = ansi_pad(label, geo_nw)
+        cells = [label]
         for fam in view_fams:
             rs = svc_fams.get(fam, [])
             ccs = sorted({r["country"] for r in rs if r.get("country")})
@@ -3921,32 +4066,32 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
                 cell = paint(_cc_label(cc, flags), col)
                 if cts and len(view_fams) == 1:
                     cell += paint(f" · {cts[0]}", "90")
-                row_str += ansi_pad(cell, geo_cw + (10 if cts and len(view_fams) == 1 else 0))
+                cells.append(cell)
                 if geo_ref and cc != geo_ref:
                     geo_devs[(cc, fam)].append(label)
             else:
                 lim = any(r.get("error") == "daily_limit" for r in rs)
-                row_str += ansi_pad(paint("limit" if lim else "?", "90"), geo_cw)
-        geo_all_lines.append(row_str.rstrip())
+                cells.append(paint("limit" if lim else "?", "90"))
+        geo_all_rows.append(cells)
         if found_ccs and geo_ref and all(c == geo_ref for c in found_ccs):
             geo_agree += 1
 
     top_city = geo_cities.most_common(1)[0][0] if geo_cities else ""
 
-    reg_lines = []
+    reg_table_rows = []
     reg_country = {}
     for svc, label in REGISTRY_ORDER:
         if svc not in reg_rows:
             continue
-        row_str = ansi_pad(label, geo_nw)
+        cells = [label]
         for fam in view_fams:
             ccs = sorted({r["country"] for r in reg_rows[svc].get(fam, []) if r.get("country")})
             if ccs:
                 reg_country.setdefault(fam, ccs[0])
-                row_str += ansi_pad(paint(_cc_label(ccs[0], flags), "1"), geo_cw)
+                cells.append(paint(_cc_label(ccs[0], flags), "1"))
             else:
-                row_str += ansi_pad(paint("—", "90"), geo_cw)
-        reg_lines.append(row_str.rstrip())
+                cells.append(paint("—", "90"))
+        reg_table_rows.append(cells)
 
     # 6. Output Assembly
     output = []
@@ -3956,13 +4101,13 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
     # Header & Egress Routes Accent Block (┃)
     hdr_lines = []
     if ipregion_mode:
-        hdr_lines.append(paint("VPS Audit · IPRegion", "1;36") + paint("  v1.0.0", "90"))
+        hdr_lines.append(paint("VPS Audit · IPRegion", "1;36") + paint("  v1.0.1", "90"))
         hdr_lines.append("")
     multi_exit = False
     for fam in view_fams:
         ip_obs = exits_by_fam.get(fam, {})
         ips = sorted(ip_obs.keys())
-        if not ips and host_meta.get(f"ipv{fam}"):
+        if not ips and host_meta.get(f"ipv{fam}") not in (None, "", "unavailable", "unknown"):
             ips = [host_meta[f"ipv{fam}"]]
         if not ips:
             continue
@@ -4014,53 +4159,49 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
         output.append("")
 
     # Card 1: Google, Gemini & YouTube (all 7 methods)
-    if google_lines:
-        g_hdr = _hdr_line(g_nw, g_cw)
+    if google_rows:
         output.extend(render_card(
             "◈ " + t("GOOGLE, GEMINI И YOUTUBE", "GOOGLE, GEMINI & YOUTUBE"),
-            _split_two_columns(google_lines, inner, g_hdr) if len(view_fams) == 1 else ([g_hdr] + google_lines),
+            _format_table(svc_headers, google_rows, inner, allow_two_col=(len(view_fams) == 1)),
             width=width,
         ))
         output.append("")
 
     # Card 2: AI Web & API
-    if ai_lines:
-        a_hdr = _hdr_line(name_w, cell_w)
+    if ai_rows:
         output.extend(render_card(
             "◈ " + t("ИСКУССТВЕННЫЙ ИНТЕЛЛЕКТ — WEB И API", "AI SERVICES — WEB & API"),
-            _split_two_columns(ai_lines, inner, a_hdr),
+            _format_table(svc_headers, ai_rows, inner, allow_two_col=True),
             width=width,
         ))
         output.append("")
 
     # Card 3: Core Streaming, Media & Platforms
-    if core_lines:
-        c_hdr = _hdr_line(name_w, cell_w)
+    if core_rows:
         output.extend(render_card(
             "◈ " + t("СТРИМИНГ, МЕДИА И ПЛАТФОРМЫ", "STREAMING, MEDIA & PLATFORMS"),
-            _split_two_columns(core_lines, inner, c_hdr),
+            _format_table(svc_headers, core_rows, inner, allow_two_col=True),
             width=width,
         ))
         output.append("")
 
     # Card 4: Regional Streaming & All Remaining Services (100% coverage)
-    if regional_lines:
-        r_hdr = _hdr_line(name_w, cell_w)
+    if regional_rows:
         output.extend(render_card(
             "◈ " + t("РЕГИОНАЛЬНЫЕ СТРИМИНГИ И СЕРВИСЫ", "REGIONAL STREAMING & SERVICES"),
-            _split_two_columns(regional_lines, inner, r_hdr),
+            _format_table(svc_headers, regional_rows, inner, allow_two_col=True),
             width=width,
-            summary=paint(str(len(regional_lines)), "90"),
+            summary=paint(str(len(regional_rows)), "90"),
         ))
         output.append("")
 
     # Card 5: GeoIP Databases & Network Registries
-    if geo_total or geo_limited or reg_lines:
+    if geo_total or geo_limited or reg_table_rows:
         city_part = f" · {top_city}" if top_city else ""
         summary = paint(_cc_label(geo_ref, flags), "1") + paint(f" {geo_agree}/{geo_total}{city_part}", "90")
         g_lines = [progress_bar(geo_agree, max(geo_total, 1), max(10, inner), color="36")]
         if geoip_breakdown or verbose:
-            g_lines.extend(_split_two_columns(geo_all_lines, inner, _hdr_line(geo_nw, geo_cw)))
+            g_lines.extend(_format_table(svc_headers, geo_all_rows, inner, allow_two_col=True))
         else:
             if geo_devs:
                 for (cc, fam), names in sorted(geo_devs.items()):
@@ -4071,9 +4212,9 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
                 g_lines.append(paint("✓ " + t("Все базы GeoIP согласны", "Every GeoIP database agrees"), "1;32"))
             if geo_limited:
                 g_lines.append(paint(t("MaxMind: дневной лимит исчерпан", "MaxMind daily limit used up"), "90"))
-        if reg_lines:
+        if reg_table_rows:
             g_lines.append(paint(t("Реестры сетей:", "Network registries:"), "90"))
-            g_lines.extend(reg_lines)
+            g_lines.extend(_format_table(["", *([""] * len(view_fams))], reg_table_rows, inner, allow_two_col=False))
         output.extend(render_card("◈ " + t("БАЗЫ GEOIP И СЕТЕВЫЕ РЕЕСТРЫ", "GEOIP & NETWORK REGISTRIES"), g_lines, width=width, summary=summary))
         output.append("")
 
@@ -4108,62 +4249,65 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
                     t_parts.append(paint(k + " ?", "33"))
             rep_cdn_lines.append(f"{paint(f'IPv{fam}', '90')}  " + " · ".join(t_parts))
 
-    cdn_block = []
-    cdn_cw = 11 if flags else 8
+    cdn_table_rows = []
     for svc, label in CDN_ORDER:
         if svc not in cdn_rows:
             continue
-        row = ansi_pad(label, 16)
+        cells = [label]
         nodes = []
         for fam in view_fams:
             rs = cdn_rows[svc].get(fam, [])
             ec = next((r.get("edge_country") for r in rs if r.get("edge_country")), None)
             nd = next((r.get("node") or r.get("iata") for r in rs if r.get("node") or r.get("iata")), None)
-            row += ansi_pad(paint(_cc_label(ec, flags), "1") if ec else paint("?", "90"), cdn_cw)
+            cells.append(paint(_cc_label(ec, flags), "1") if ec else paint("?", "90"))
             nodes.append(paint(nd, "1") if nd else paint("?", "90"))
-        cdn_block.append(row + "  " + paint(" · ", "90").join(nodes))
+        cells.append(paint(" · ", "90").join(nodes))
+        cdn_table_rows.append(cells)
 
-    if rep_cdn_lines or cdn_block:
+    if rep_cdn_lines or cdn_table_rows:
         combined = list(rep_cdn_lines)
-        if cdn_block:
+        if cdn_table_rows:
             if combined:
                 combined.append("")
-            cdn_hdr = ansi_pad(paint("CDN", "90"), 16) + "".join(ansi_pad(paint(f"IPv{f}", "90"), cdn_cw) for f in view_fams) + "  " + paint(t("Узел / PoP", "Node / PoP"), "90")
-            combined.append(cdn_hdr)
-            combined.extend(cdn_block)
+            cdn_headers = ["CDN"] + [f"IPv{f}" for f in view_fams] + [t("Узел / PoP", "Node / PoP")]
+            combined.extend(_format_table(cdn_headers, cdn_table_rows, inner, allow_two_col=False))
         output.extend(render_card("◈ " + t("РЕПУТАЦИЯ IP, ПРИЗНАКИ И CDN УЗЛЫ", "IP REPUTATION, TRAITS & CDN"), combined, width=width))
         output.append("")
 
     # Card 7: Discrepancies & Notices (Attention)
     if show_attention and attention_items:
-        merged = defaultdict(list)
+        merged = defaultdict(dict)
         for svc_lbl, fam, cell_txt, reason, sev in attention_items:
-            merged[(svc_lbl, reason, sev)].append((fam, cell_txt))
+            merged[(svc_lbl, reason, sev)][fam] = cell_txt
         by_reason = defaultdict(list)
-        for (svc_lbl, reason, sev), fam_cells in merged.items():
-            fams_key = tuple(sorted(f for f, _ in fam_cells))
-            by_reason[(reason, fams_key, sev)].append((svc_lbl, fam_cells[0][1]))
+        for (svc_lbl, reason, sev), fam_map in merged.items():
+            fams_key = tuple(sorted(fam_map.keys()))
+            val_sig = tuple(strip_ansi(fam_map[f]) for f in fams_key)
+            by_reason[(reason, fams_key, sev, val_sig)].append((svc_lbl, fam_map))
 
-        att_nw = 20
-        att_cw = 14 if len(view_fams) == 1 else 10
-        att_lines = [_hdr_line(att_nw, att_cw) + "  " + paint(t("Причина", "Note"), "90")]
-        for (reason, fams_key, _sev), entries in sorted(by_reason.items(), key=lambda x: (len(x[1]) >= 4, x[0][2])):
+        att_headers = [t("Сервис", "Service")] + [f"IPv{f}" for f in view_fams] + [t("Причина", "Note")]
+        att_rows = []
+        att_details = {}
+        for (reason, _fams_key, _sev, _sig), entries in sorted(by_reason.items(), key=lambda x: (len(x[1]) >= 4, x[0][2])):
             if len(entries) >= 4:
-                lbl = paint(f"{len(entries)} " + t("сервисов", "services"), "1")
-                cell = entries[0][1]
-                row = ansi_pad(lbl, att_nw)
-                for fam in view_fams:
-                    row += ansi_pad(cell if fam in fams_key else paint("·", "90"), att_cw)
-                att_lines.append(f"{row}  {reason}:")
-                svc_list = ", ".join(s for s, _ in entries)
-                for chunk in wrap_cell(svc_list, max(12, width - 8))[:3]:
-                    att_lines.append("  " + paint(chunk, "90"))
+                lbl = paint(_count_services_label(len(entries), lang), "1")
+                fam_map = entries[0][1]
+                cells = [lbl] + [fam_map.get(f, paint("·", "90")) for f in view_fams] + [f"{reason}:"]
+                att_details[len(att_rows)] = ", ".join(s for s, _ in entries)
+                att_rows.append(cells)
             else:
-                for svc_lbl, cell in entries:
-                    row = ansi_pad(paint(svc_lbl, "1"), att_nw)
-                    for fam in view_fams:
-                        row += ansi_pad(cell if fam in fams_key else paint("·", "90"), att_cw)
-                    att_lines.append(f"{row}  {reason}")
+                for svc_lbl, fam_map in entries:
+                    cells = [paint(svc_lbl, "1")] + [fam_map.get(f, paint("·", "90")) for f in view_fams] + [reason]
+                    att_rows.append(cells)
+        formatted_att = _format_table(att_headers, att_rows, inner, allow_two_col=False)
+        att_lines = []
+        if formatted_att:
+            att_lines.append(formatted_att[0])
+            for idx, ln in enumerate(formatted_att[1:]):
+                att_lines.append(ln)
+                if idx in att_details:
+                    for chunk in wrap_cell(att_details[idx], max(12, inner - 2))[:3]:
+                        att_lines.append("  " + paint(chunk, "90"))
         output.extend(render_card("◈ " + t("РАСХОЖДЕНИЯ И ЗАМЕЧАНИЯ", "DISCREPANCIES & NOTICES"), att_lines, width=width, title_color="1;33"))
         output.append("")
 
@@ -4181,6 +4325,9 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
     return output
 
 def main():
+    import signal
+    if hasattr(signal, "SIGPIPE"):
+        signal.signal(signal.SIGPIPE, signal.SIG_DFL)
     probe_path, width_s, color_s, lang, verbose_s, emoji_s, mask_s, geo_bd_s, att_s, fams_s, meta_json, yt_lang, ipreg_s = sys.argv[1:14]
     records = []
     with open(probe_path, encoding="utf-8") as fp:
@@ -4374,30 +4521,34 @@ PYSUMMARY
 if [ "$verbose" = 1 ]; then
  row 'Региональные проверки' "$((checks_count-unknown_services))/$checks_count $(say 'регионов сервис/IP определено' 'service/family regions identified')"
  row 'Время выполнения' "$((SECONDS-started_seconds)) $(say 'с' 's')"
- ui_close
 else
- ui_flush_title
  coverage=""
  for fam in "${families[@]}"; do
   count=$sum4; [ "$fam" = 4 ] || count=$sum6
-  coverage+="IPv$fam $count · "
+  coverage+="${coverage:+ · }IPv$fam $count"
  done
- ui_note "$(say 'Регионы сервисов' 'Service regions'): ${coverage}$((SECONDS-started_seconds)) $(say 'с' 's')" "$CN"
- [ "$conflict_count" = 0 ] || ui_note "$(say 'Противоречивые региональные маркеры' 'Conflicting country markers'): $conflict_count" "$YL"
+ if [ "$services_level" != none ] && [ "$checks_count" -gt 0 ]; then
+  ui_kv; ui_cells "$(say 'Регионы сервисов' 'Service regions')" "" "$coverage" "$CN"
+ fi
+ ui_kv; ui_cells "$(say 'Время выполнения' 'Elapsed time')" "" "$((SECONDS-started_seconds)) $(say 'с' 's')" ""
+ if [ "$conflict_count" != 0 ]; then
+  ui_kv; ui_cells "$(say 'Расхождения маркеров' 'Conflicting markers')" "" "$conflict_count" "$YL"
+ fi
 fi
 if [ "$awg_status" = 'not detected' ]; then
- ui_note "$(say 'AmneziaWG: модуль не найден.' 'AmneziaWG: module not detected.')" "$YL"
+ ui_kv; ui_cells "AmneziaWG" "" "$(say 'модуль не найден' 'module not detected')" "$YL"
 fi
 if [ "$fw6" = 0 ] && valid 6 "$ip6_status"; then
- ui_note "$(say 'IPv6 VPN: внешний IPv6 есть, но IPv6 forwarding отключён.' 'IPv6 VPN: outbound IPv6 is available but forwarding is disabled.')" "$YL"
+ ui_kv; ui_cells "IPv6 VPN" "" "$(say 'внешний IPv6 есть, но IPv6 forwarding отключён' 'outbound IPv6 is available but forwarding is disabled')" "$YL"
 fi
+ui_close
 fi
 rec elapsed_seconds "$((SECONDS-started_seconds))"
 
 if [ -n "$json" ]; then
  if [ "$json" != "-" ] && { [ -e "$json" ] || [ -L "$json" ]; }; then echo "Файл уже существует, перезапись запрещена: $json" >&2; exit 1; fi
  if ! has python3; then echo 'Для экспорта JSON нужен Python 3' >&2; exit 3; fi
- python3 - "$tmp" "$json" "$mode" <<'PY' 1> >(if [ "$json" = "-" ]; then cat >&3; else cat; fi)
+ python3 - "$tmp" "$json" "$mode" "$VERSION" <<'PY' 1> >(if [ "$json" = "-" ]; then cat >&3; else cat; fi)
 import os,sys,json,re
 from datetime import datetime,timezone
 data={}
@@ -4493,7 +4644,7 @@ with open(sys.argv[1]) as f:
   checks.append(check)
 obj={
  'schema_version':2,
- 'tool':{'name':'VPS Audit','version':'1.0.0'},
+ 'tool':{'name':'VPS Audit','version':sys.argv[4]},
  'generated_at_utc':datetime.now(timezone.utc).isoformat(),
  'profile':sys.argv[3],
  'results':data,

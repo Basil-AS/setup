@@ -290,6 +290,22 @@ class TestProbes(unittest.TestCase):
         self.assertEqual(p.classify(probe('catchplay','geo'),4,400,'{"code":"100016","message":"The location NL is not allowed."}','')['country'],'NL')
         self.assertEqual(p.classify(probe('gemini_api','api_http'),4,403,'{"error":{"message":"Permission denied on the service."}}','')['status'],'auth_required')
 
+        # Google Search 2026 contentinfo / O3yKUb / utm_source=google-ZZ
+        q_gfoot=probe('google_search','homepage_footer')
+        r_gf_de=p.classify(q_gfoot,4,200,'<div class="Ij8KCd" role="contentinfo"><style>.O3yKUb{}</style><div class="O3yKUb">Germany</div></div>','')
+        self.assertEqual(r_gf_de['country'],'DE')
+        r_gf_zz=p.classify(q_gfoot,4,200,'<div role="contentinfo"><a href="https://about.google/?utm_source=google-ZZ&fg=1">About</a></div>','')
+        self.assertIsNone(r_gf_zz['country'])
+        self.assertEqual(r_gf_zz.get('unrecognized_region'),'ZZ')
+
+        # Google Maps APP_OPTIONS[8] without API key
+        q_gmaps=probe('google_maps','app_options')
+        r_gm_de=p.classify(q_gmaps,4,200,'window.APP_OPTIONS=[0,1,2,3,4,5,6,7,["en","de","Germany"]];window.APP_INITIALIZATION_STATE=[];','')
+        self.assertEqual(r_gm_de['country'],'DE')
+        r_gm_zz=p.classify(q_gmaps,4,200,'window.APP_OPTIONS=[0,1,2,3,4,5,6,7,["en",null,"Global"]];window.APP_INITIALIZATION_STATE=[];','')
+        self.assertIsNone(r_gm_zz['country'])
+        self.assertEqual(r_gm_zz.get('unrecognized_region'),'ZZ')
+
         # Google Maps Geolocation API (key must never leak into source/effective_url)
         class FakeMapsHTTP:
             def request(self, q, fam, bind, proxy, timeout):
@@ -327,6 +343,35 @@ class TestProbes(unittest.TestCase):
                 self.assertIn('ZDF',joined)
                 self.assertIn('RIPEstat',joined)
                 self.assertTrue(all(dash.visible_width(ln)<=width for ln in lines),[(dash.visible_width(x),x) for x in lines if dash.visible_width(x)>width])
+
+        # Dual-stack wide cells must never collide at 79-80 cols, and Russian plural "4 сервиса" must be used.
+        dual_records=[
+            {'service':'ipify','label':'ipify','method':'observed_ip','kind':'egress','ip_version':4,'observed_ip':'192.0.2.10','status':'ip_observed','http_status':200,'transport_family':4,'family_verified':True},
+            {'service':'ipify','label':'ipify','method':'observed_ip','kind':'egress','ip_version':6,'observed_ip':'2001:db8::10','status':'ip_observed','http_status':200,'transport_family':6,'family_verified':True},
+            {'service':'gemini','label':'Gemini','method':'rpc_location','kind':'service_region','ip_version':4,'country':'DE','city':'Berlin','status':'marker_observed','http_status':200,'transport_family':4,'family_verified':True},
+            {'service':'gemini','label':'Gemini','method':'rpc_location','kind':'service_region','ip_version':6,'country':'DE','city':'Berlin','status':'marker_observed','http_status':200,'transport_family':6,'family_verified':True},
+            {'service':'youtube_premium','label':'YouTube Premium','method':'purchase_country','kind':'service_region','ip_version':4,'country':'JP','status':'marker_observed','http_status':200,'transport_family':4,'family_verified':True},
+            {'service':'youtube_premium','label':'YouTube Premium','method':'innertube_browse','kind':'availability','ip_version':4,'country':None,'status':'region_rejected','http_status':200,'transport_family':4,'family_verified':True},
+            {'service':'youtube_premium','label':'YouTube Premium','method':'purchase_country','kind':'service_region','ip_version':6,'country':'JP','status':'marker_observed','http_status':200,'transport_family':6,'family_verified':True},
+            {'service':'youtube_premium','label':'YouTube Premium','method':'innertube_browse','kind':'availability','ip_version':6,'country':None,'status':'region_rejected','http_status':200,'transport_family':6,'family_verified':True},
+            {'service':'openai_api','label':'OpenAI API','method':'edge_client_location','kind':'service_edge_geo','ip_version':4,'country':'DE','status':'marker_observed','http_status':200,'transport_family':4,'family_verified':True},
+            {'service':'openai_api','label':'OpenAI API','method':'api_http','kind':'availability','ip_version':4,'country':None,'status':'auth_required','http_status':401,'transport_family':4,'family_verified':True},
+            {'service':'openai_api','label':'OpenAI API','method':'edge_client_location','kind':'service_edge_geo','ip_version':6,'country':'DE','status':'marker_observed','http_status':200,'transport_family':6,'family_verified':True},
+            {'service':'openai_api','label':'OpenAI API','method':'api_http','kind':'availability','ip_version':6,'country':None,'status':'auth_required','http_status':401,'transport_family':6,'family_verified':True},
+            {'service':'ipinfo','label':'ipinfo.io','method':'explicit_ip','kind':'geoip','ip_version':4,'country':'DE','city':'Berlin','status':'marker_observed','http_status':200,'transport_family':4,'family_verified':True},
+            {'service':'ipinfo','label':'ipinfo.io','method':'explicit_ip','kind':'geoip','ip_version':6,'country':'DE','city':'Berlin','status':'marker_observed','http_status':200,'transport_family':6,'family_verified':True},
+        ]
+        for svc, lbl in (('max','HBO Max'),('apple','Apple'),('apple_tv','Apple TV'),('playstation','PlayStation')):
+            dual_records.append({'service':svc,'label':lbl,'method':'m','kind':'service_region','ip_version':4,'country':'DE','status':'marker_observed','http_status':200,'transport_family':4,'family_verified':True})
+            dual_records.append({'service':svc,'label':lbl,'method':'m','kind':'service_region','ip_version':6,'country':'AT','status':'marker_observed','http_status':200,'transport_family':6,'family_verified':True})
+        dual_lines=dash.render_dashboard(dual_records,width=79,color=False,lang='ru',requested_families=[4,6])
+        dual_text='\n'.join(dual_lines)
+        self.assertTrue(all(dash.visible_width(ln)<=79 for ln in dual_lines))
+        self.assertNotIn('Berlin🇩🇪',dual_text)
+        self.assertNotIn('401○',dual_text)
+        self.assertNotIn('регион🇯🇵',dual_text)
+        self.assertIn('4 сервиса',dual_text)
+        self.assertNotIn('4 сервисов',dual_text)
 
     def test_native_error(self):
         # No external traffic: the reserved local port is deliberately not in use.

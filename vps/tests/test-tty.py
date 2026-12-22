@@ -149,5 +149,102 @@ def run():
         os.close(fd)
 
 
+def run_start_execution():
+    """Verify selecting '1. Запустить' in step 05 starts the audit without FileNotFoundError/Traceback."""
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        for tool, code in (("curl", 7), ("ping", 1), ("dig", 1)):
+            p = Path(td) / tool
+            p.write_text(f"#!/usr/bin/env bash\nexit {code}\n", encoding="utf-8")
+            p.chmod(0o755)
+        pid, fd = pty.fork()
+        if pid == 0:
+            env = os.environ.copy()
+            env["PATH"] = f"{td}:{env.get('PATH', '')}"
+            env["LANG"] = "C"
+            env.pop("LC_ALL", None)
+            env.pop("LC_MESSAGES", None)
+            env["TERM"] = "xterm-256color"
+            env.pop("NO_COLOR", None)
+            fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 45, 90, 0, 0))
+            os.execvpe(
+                "bash",
+                ["bash", "-c", 'cat "$1" | bash -s --', "bash", str(SCRIPT)],
+                env,
+            )
+        completed = False
+        transcript = bytearray()
+
+        def until(fragment: bytes, seconds: float = 12.0):
+            deadline = time.monotonic() + seconds
+            output = bytearray()
+            while time.monotonic() < deadline:
+                if select.select([fd], [], [], 0.1)[0]:
+                    try:
+                        chunk = os.read(fd, 65536)
+                        if not chunk:
+                            break
+                        output.extend(chunk)
+                        transcript.extend(chunk)
+                    except OSError:
+                        break
+                    if fragment in output:
+                        return bytes(output)
+            raise AssertionError(f"Wizard run did not display {fragment!r}. Recent: {output[-400:]!r}")
+
+        try:
+            until("01 / УРОВЕНЬ ТЕСТИРОВАНИЯ".encode())
+            os.write(fd, b"1\r")
+            until("02 / СЕМЕЙСТВО IP".encode())
+            os.write(fd, b"2\r")
+            until("03 / СЕРВИСЫ".encode())
+            os.write(fd, b"4\r")
+            until("05 / ГОТОВО К ЗАПУСКУ".encode())
+            os.write(fd, b"1\r")
+            until("СВОДКА И РЕКОМЕНДАЦИИ".encode(), seconds=20.0)
+            # Drain remaining output until child exits
+            deadline = time.monotonic() + 5.0
+            while time.monotonic() < deadline:
+                if select.select([fd], [], [], 0.1)[0]:
+                    try:
+                        chunk = os.read(fd, 65536)
+                        if not chunk:
+                            break
+                        transcript.extend(chunk)
+                    except OSError:
+                        break
+                else:
+                    wpid, status = os.waitpid(pid, os.WNOHANG)
+                    if wpid == pid:
+                        completed = True
+                        break
+            if not completed:
+                _, status = os.waitpid(pid, 0)
+                completed = True
+            text = transcript.decode("utf-8", errors="replace")
+            assert os.waitstatus_to_exitcode(status) == 0, f"Unexpected exit code: {os.waitstatus_to_exitcode(status)}"
+            assert "Traceback" not in text, f"Unexpected Python Traceback in wizard run:\n{text}"
+            assert "FileNotFoundError" not in text, f"Unexpected FileNotFoundError in wizard run:\n{text}"
+            assert "◈ СИСТЕМА, ЖЕЛЕЗО И ВИРТУАЛИЗАЦИЯ" in text
+            assert "◈ VPN, ЯДРО И КРИПТОГРАФИЯ" in text
+            assert "◈ СВОДКА И РЕКОМЕНДАЦИИ" in text
+            print("PASS: wizard step 05 -> Start runs cleanly without FileNotFoundError and renders all cards")
+        finally:
+            if not completed:
+                try:
+                    os.killpg(pid, signal.SIGKILL)
+                except OSError:
+                    try:
+                        os.kill(pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+                try:
+                    os.waitpid(pid, 0)
+                except ChildProcessError:
+                    pass
+            os.close(fd)
+
+
 if __name__ == "__main__":
     run()
+    run_start_execution()
