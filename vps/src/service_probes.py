@@ -207,7 +207,7 @@ CATALOG = [
    headers=('Content-Type: application/x-www-form-urlencoded;charset=UTF-8', 'Accept-Language: en-US', 'User-Agent: Mozilla/5.0')),
  P('gemini', 'Gemini', 'html_alpha3', 'https://gemini.google.com/', 'regex', n=1, path=r',2,1,200,"([A-Z]{3})"', headers=('User-Agent: Mozilla/5.0',)),
  P('google_terms', 'Google Terms', 'country_version', 'https://policies.google.com/terms?hl=en', 'terms', 'service_region', 1),
- P('google_search', 'Google Search', 'homepage_footer', 'https://www.google.com/?hl=en', 'footer', n=2, headers=('User-Agent: Mozilla/5.0', 'Accept-Language: en-US')),
+ P('google_search', 'Google Search', 'homepage_footer', 'https://www.google.com/?hl=en', 'footer', n=2, headers=('User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36', 'Cookie: SOCS=CAI', 'Accept-Language: en-US')),
  P('google_search', 'Google Search', 'serp_ip_location', 'https://www.google.com/search?q=weather&hl=en&pws=0', 'serp', n=2, headers=('User-Agent: Mozilla/5.0', 'Accept-Language: en-US')),
  P('google_play', 'Google Play', 'footer', 'https://play.google.com/store?hl=en', 'play', n=2, headers=('Cookie: SOCS=CAI',)),
  P('chatgpt', 'ChatGPT', 'bootstrap_region', 'https://ab.chatgpt.com/v1/initialize', 'json', n=1, path='derived_fields.country', data='{}', headers=('Content-Type: application/json', 'Statsig-Api-Key: client-zUdXdSTygXJdzoE0sWTkP8GKTVsUMF2IRM7ShVO2JAG')),
@@ -407,7 +407,12 @@ for s, l, u in [
  ('minimax', 'MiniMax', 'https://www.minimax.io/'), ('doubao', 'Doubao', 'https://www.doubao.com/'),
 ]:
     lvl = 2 if s in ('instagram', 'google_maps') else 3
-    hdrs = ('Sec-Fetch-Mode: navigate', 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8') if s == 'facebook' else ()
+    if s == 'facebook':
+        hdrs = ('Sec-Fetch-Mode: navigate', 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8')
+    elif s == 'google_maps':
+        hdrs = ('Cookie: SOCS=CAI', 'Accept-Language: en-US')
+    else:
+        hdrs = ()
     CATALOG.append(P(s, l, 'landing', u, 'http', 'availability', lvl, headers=hdrs))
 
 # Direct product metadata, not language selectors or third-party GeoIP.
@@ -431,9 +436,9 @@ CATALOG += [
  P('primevideo', 'Prime Video', 'current_country', 'https://www.primevideo.com/', 'field', path='currentCountryCode'),
  P('netflix', 'Netflix', 'request_country', 'https://www.netflix.com/', 'regex', path=r'"requestCountry"\s*:\s*\{\s*"id"\s*:\s*"([A-Z]{2})"'),
  P('google_search', 'Google Search', 'search_context', 'https://www.google.com/search?q=weather&hl=en&pws=0', 'country_context', n=2, headers=('Cookie: SOCS=CAI',)),
+ P('google_maps', 'Google Maps', 'app_options', 'https://www.google.com/maps?hl=en', 'maps_options', 'service_region', 2, headers=('Cookie: SOCS=CAI', 'Accept-Language: en-US')),
  P('aistudio', 'Google AI Studio', 'request_context', 'https://aistudio.google.com/', 'country_context', n=2),
  P('notebooklm', 'NotebookLM', 'request_context', 'https://notebooklm.google.com/', 'country_context', n=2),
- P('google_search', 'Google Search', 'homepage_geo', 'https://www.google.com/', 'footer', n=2, headers=('Cookie: SOCS=CAI',)),
  P('sbs', 'SBS on Demand', 'network_context', 'https://www.sbs.com.au/api/v3/network?context=odwebsite', 'field', n=3, path='country_code'),
 ]
 
@@ -517,6 +522,33 @@ def youtube_node_iata(node):
             return m.group(1).upper()
     return None
 
+def _maps_options_info(body):
+    m = re.search(r'window\.APP_OPTIONS\s*=\s*(\[.+?\]);\s*window\.APP_INITIALIZATION_STATE\s*=', body, re.S)
+    if m:
+        arr = decode(m.group(1))
+        if isinstance(arr, list) and len(arr) > 8 and isinstance(arr[8], list) and len(arr[8]) >= 2:
+            code_raw = arr[8][1]
+            name_raw = arr[8][2] if len(arr[8]) >= 3 else None
+            if isinstance(code_raw, str) and country(code_raw):
+                return country(code_raw), False
+            if isinstance(name_raw, str) and country(name_raw):
+                return country(name_raw), False
+            if code_raw is None and isinstance(name_raw, str) and name_raw.strip().casefold() in ('global', 'weltweit', 'мир', 'world'):
+                return None, True
+    m2 = re.search(r'APP_OPTIONS\s*=\s*\[.{0,12000}?\["[a-zA-Z-]+",\s*(null|"[A-Za-z]{2}"),\s*"([^"]{2,60})"\]', body, re.S)
+    if m2:
+        code_tok, name_tok = m2.group(1), m2.group(2)
+        if code_tok != 'null':
+            cc = country(code_tok.strip('"'))
+            if cc:
+                return cc, False
+        cc = country(name_tok)
+        if cc:
+            return cc, False
+        if code_tok == 'null' and name_tok.strip().casefold() in ('global', 'weltweit', 'мир', 'world'):
+            return None, True
+    return None, False
+
 def extract(p, body, headers, effective=None):
     val = city = node = iata = edge_country = None
     obj = decode(body)
@@ -571,6 +603,8 @@ def extract(p, body, headers, effective=None):
         val = match(p.path, headers)
     elif p.parser == 'plain':
         val = body.strip()
+    elif p.parser == 'maps_options':
+        val, _ = _maps_options_info(body)
     elif p.parser == 'rpc':
         locations = set()
         for line in body.splitlines():
@@ -598,7 +632,18 @@ def extract(p, body, headers, effective=None):
         elif p.parser == 'footer':
             val = ' '.join(' '.join(page.footer).split())
             if not country(val):
-                val = match(r'<(?:div|span)[^>]*class=["\'][^"\']*\buU7dJb\b[^"\']*["\'][^>]*>\s*([^<>]+)', body)
+                m_ci = re.search(
+                    r'role=["\']contentinfo["\'][^>]*>(?:\s*<style\b[^>]*>.*?</style>)*\s*<div(?![^>]*\bjscontroller=)[^>]*>\s*([^<>]{2,80}?)\s*</div>',
+                    body, re.I | re.S,
+                )
+                if m_ci and country(m_ci.group(1)):
+                    val = m_ci.group(1)
+            if not country(val):
+                val = match(r'<(?:div|span)[^>]*class=["\'][^"\']*\b(?:O3yKUb|uU7dJb)\b[^"\']*["\'][^>]*>\s*([^<>]+)', body)
+            if not country(val):
+                utm_cc = match(r'utm_source=google-([A-Za-z]{2})\b', body)
+                if utm_cc and utm_cc.upper() != 'ZZ':
+                    val = utm_cc.upper()
         elif p.parser == 'terms':
             candidates = set()
             for near in re.split(r'Country version:\s*', txt, flags=re.I)[1:]:
@@ -934,6 +979,8 @@ def classify(p, family, code, body, headers, error=None, ms=None, effective=None
         if p.service.startswith('google') and (
             'value="ZZ"' in body or "value='ZZ'" in body
             or 'Unknown Region' in body
+            or (p.parser == 'footer' and bool(re.search(r'utm_source=google-ZZ\b', body, re.I)))
+            or (p.parser == 'maps_options' and _maps_options_info(body)[1])
         ):
             r['unrecognized_region'] = 'ZZ'
             r['error'] = 'google_unknown_region_zz'

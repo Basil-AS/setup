@@ -12,7 +12,7 @@
 
 | Инструмент | Версия | Назначение | Ключевые функции |
 |---|---|---|---|
-| **[VPS Audit](vps/README.md)** (`vps/vps-audit.sh`) | `1.0.0` | Комплексная диагностика VPS, VPN и регионов сервисов | Система, CPU/AES/ChaCha, `fio`, ядро VPN, IPv4/IPv6, **быстрый режим `--ipregion`**, 2026 карточный UI (`╭─ ... ─╮`), 15 баз GeoIP + MaxMind, CDN PoP, репутация IP, `--emoji`, `--mask-ip`, JSON-экспорт |
+| **[VPS Audit](vps/README.md)** (`vps/vps-audit.sh`) | `1.0.1` | Комплексная диагностика VPS, VPN и регионов сервисов | Система, CPU/AES/ChaCha, `fio`, ядро VPN, IPv4/IPv6, **быстрый режим `--ipregion`**, 2026 карточный UI (`╭─ ... ─╮`), 15 баз GeoIP + MaxMind, CDN PoP, репутация IP, `--emoji`, `--mask-ip`, JSON-экспорт |
 | **[MTS iPerf](docs/iperf-mts.md)** (`iperf-mts.sh`) | `2.7.0` | Тест скорости и качества канала до 15 узлов МТС | TCP/UDP, дуплекс и раздельные направления, IPv4/IPv6, автовыбор маршрута, повтор при `BUSY`, ICMP RTT/потери, JSON/CSV |
 | **[VPS Compare](vps/README.md#сравнение-отчётов)** (`vps/compare.py`) | `1.0.0` | Сравнение JSON-отчётов VPS Audit | Построчное сравнение CPU, криптографии, диска 4K и IPv4/IPv6 download/upload без искусственного общего балла |
 
@@ -49,7 +49,7 @@ curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/iperf-mts.sh | 
 ## Пример вывода (`--ipregion --mask-ip`)
 
 ```text
-┃  VPS Audit · IPRegion  v1.0.0
+┃  VPS Audit · IPRegion  v1.0.1
 ┃
 ┃  IPv4  203.0.*.*  AS64496 Example Hosting  реестр 🇩🇪 DE
 ┃    выход: Cloudflare · IPinfo · ifconfig.co · ipify
