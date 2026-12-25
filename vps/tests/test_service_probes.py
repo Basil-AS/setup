@@ -306,6 +306,17 @@ class TestProbes(unittest.TestCase):
         self.assertIsNone(r_gm_zz['country'])
         self.assertEqual(r_gm_zz.get('unrecognized_region'),'ZZ')
 
+        # New AI native country markers, AWS WAF challenge header, 400 auth_required, and ARIN RDAP vCard
+        self.assertEqual(p.classify(probe('copilot','user_region'),4,200,'{"regionCode":"DE"}','')['country'],'DE')
+        self.assertEqual(p.classify(probe('cursor','country_cookie'),4,200,'','set-cookie: logoCountry=DE; Path=/\r\n')['country'],'DE')
+        self.assertEqual(p.classify(probe('elevenlabs','country_cookie'),4,200,'','set-cookie: geo_country=DE; Path=/\r\n')['country'],'DE')
+        self.assertEqual(p.classify(probe('midjourney','initial_geo'),4,200,'{"initialGeo":{"country":"DE","in_EU":true}}','')['country'],'DE')
+        self.assertEqual(p.classify(probe('deepseek','landing'),4,202,'','x-amzn-waf-action: challenge\r\n')['error'],'challenge')
+        self.assertEqual(p.classify(probe('github_copilot_api','api_http'),4,400,'bad request: missing required Authorization header','')['status'],'auth_required')
+        q_rdap=p.P('rdap','RDAP','explicit_ip','https://rdap.org/ip/192.0.2.1','json','registry',path='country')
+        r_rdap_arin=p.classify(q_rdap,4,200,'{"entities":[{"vcardArray":["vcard",[["adr",{"label":"1 Main St\\nBerlin\\nGermany"},"text",["","","","","","",""]]]]}]}','')
+        self.assertEqual(r_rdap_arin['country'],'DE')
+
         # Google Maps Geolocation API (key must never leak into source/effective_url)
         class FakeMapsHTTP:
             def request(self, q, fam, bind, proxy, timeout):

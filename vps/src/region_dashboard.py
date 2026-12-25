@@ -64,20 +64,25 @@ GOOGLE_SERVICES = {
 AI_WEB_ORDER = [
     ("chatgpt", "ChatGPT"), ("claude", "Claude"), ("sora", "Sora"),
     ("grok", "Grok"), ("copilot", "Copilot"), ("perplexity", "Perplexity"),
-    ("deepseek", "DeepSeek"), ("mistral", "Le Chat"), ("qwen", "Qwen"),
-    ("qwen_web", "Qwen Web"), ("huggingface", "Hugging Face"), ("poe", "Poe"),
-    ("meta_ai", "Meta AI"), ("kimi", "Kimi"), ("glm", "GLM"),
+    ("deepseek", "DeepSeek"), ("mistral", "Le Chat"), ("cursor", "Cursor"),
+    ("windsurf", "Windsurf"), ("midjourney", "Midjourney"), ("elevenlabs", "ElevenLabs"),
+    ("suno", "Suno"), ("runway", "Runway"), ("manus", "Manus"),
+    ("v0", "v0"), ("lovable", "Lovable"), ("character_ai", "Character.AI"),
+    ("huggingface", "Hugging Face"), ("poe", "Poe"), ("meta_ai", "Meta AI"),
+    ("qwen", "Qwen"), ("kimi", "Kimi"), ("glm", "GLM"),
     ("minimax", "MiniMax"), ("doubao", "Doubao"),
 ]
 AI_API_ORDER = [
-    ("openai_api", "OpenAI API"), ("anthropic_api", "Anthropic API"),
-    ("grok_api", "Grok API"), ("deepseek_api", "DeepSeek API"),
-    ("mistral_api", "Mistral API"), ("perplexity_api", "Perplexity API"),
-    ("qwen_api", "Qwen API"), ("qwen_cn", "Qwen CN API"),
-    ("kimi_api", "Kimi API"), ("kimi_cn", "Kimi CN API"),
-    ("glm_api", "GLM API"), ("glm_cn", "GLM CN API"),
-    ("minimax_api", "MiniMax API"), ("minimax_cn", "MiniMax CN API"),
-    ("doubao_api", "Doubao API"), ("siliconflow_api", "SiliconFlow API"),
+    ("openai_api", "OpenAI"), ("anthropic_api", "Anthropic"), ("grok_api", "Grok"),
+    ("openrouter_api", "OpenRouter"), ("groq_api", "Groq"), ("together_api", "Together"),
+    ("fireworks_api", "Fireworks"), ("cohere_api", "Cohere"), ("cerebras_api", "Cerebras"),
+    ("replicate_api", "Replicate"), ("deepseek_api", "DeepSeek"), ("mistral_api", "Mistral"),
+    ("perplexity_api", "Perplexity"), ("hf_api", "Hugging Face"), ("elevenlabs_api", "ElevenLabs"),
+    ("nvidia_api", "NVIDIA NIM"), ("sambanova_api", "SambaNova"), ("github_copilot_api", "GitHub Copilot"),
+    ("cursor_api", "Cursor"), ("qwen_api", "Qwen"), ("qwen_cn", "Qwen CN"),
+    ("kimi_api", "Kimi"), ("kimi_cn", "Kimi CN"), ("glm_api", "GLM"),
+    ("glm_cn", "GLM CN"), ("minimax_api", "MiniMax"), ("minimax_cn", "MiniMax CN"),
+    ("doubao_api", "Doubao"), ("siliconflow_api", "SiliconFlow"),
 ]
 AI_ALL_SET = {s for s, _ in AI_WEB_ORDER + AI_API_ORDER}
 
@@ -265,20 +270,20 @@ def _avail_tag(avail_rows, lang):
         return paint("✓", "1;32"), "ok", ""
     if "auth_required" in states:
         c_str = f" {codes[0]}" if codes else ""
-        return paint("✓ " + t("ключ", "auth") + c_str, "1;32"), "ok", ""
+        return paint("✓" + c_str, "1;32"), "ok", ""
     if "http_reachable" in states:
         c_str = str(codes[0]) if codes else "200"
-        return paint(f"✓ HTTP {c_str}", "32"), "ok", ""
+        return paint(f"✓ {c_str}", "32"), "ok", ""
     if "challenge" in errs:
-        return paint("⚡ " + t("защита", "challenge"), "1;33"), "challenge", t("антибот / капча", "challenge / captcha")
+        return paint("⚡ WAF", "1;33"), "challenge", t("антибот / капча", "challenge / captcha")
     if any(r.get("no_ipv6") for r in avail_rows):
         return paint("— no v6", "90"), "no_ipv6", t("нет IPv6", "no IPv6")
     if codes:
-        return paint(f"— HTTP {codes[0]}", "33"), "http_err", f"HTTP {codes[0]}"
+        return paint(f"— {codes[0]}", "33"), "http_err", f"HTTP {codes[0]}"
     return paint("—", "90"), "unknown", ""
 
 def _service_cell(rows, verdict_set, flags, lang, show_city=False):
-    """Render combined region + HTTP/HTML availability cell for a service/family."""
+    """Render minimalist combined region + HTTP/API availability cell."""
     if not rows:
         return paint("—", "90"), "unknown", ""
     t = (lambda ru, en: ru if lang == "ru" else en)
@@ -320,15 +325,15 @@ def _service_cell(rows, verdict_set, flags, lang, show_city=False):
 
     if shop:
         cc = shop[0]
-        base = paint("○ " + _cc_label(cc, flags), "36") + paint(" [shop]", "90") + suffix
+        base = paint("○ " + _cc_label(cc, flags), "36") + suffix
         if avail_kind in ("region_rejected", "ip_blocked"):
             return f"{base} · {avail_txt}", avail_kind, avail_reason
         return base, "ok" if (not verdict_set or cc in verdict_set) else "diff", "" if (not verdict_set or cc in verdict_set) else t("другая страна (витрина)", "different storefront")
 
     if edge:
         cc = edge[0]
-        base = paint("○ " + _cc_label(cc, flags), "36") + paint(" [edge]", "90") + suffix
-        if avail_txt and avail_kind in ("region_rejected", "ip_blocked", "ok"):
+        base = paint("○ " + _cc_label(cc, flags), "36") + suffix
+        if avail_txt and avail_kind in ("region_rejected", "ip_blocked", "ok", "challenge"):
             return f"{base} · {avail_txt}", avail_kind, avail_reason
         return base, "ok" if (not verdict_set or cc in verdict_set) else "diff", "" if (not verdict_set or cc in verdict_set) else t("другая страна (edge)", "different edge country")
 
@@ -343,12 +348,12 @@ def _service_cell(rows, verdict_set, flags, lang, show_city=False):
     if "js_required" in errs:
         return paint("— JS", "90"), "unknown", ""
     if "challenge" in errs:
-        return paint("⚡ " + t("защита", "challenge"), "1;33"), "challenge", t("антибот / капча", "challenge / captcha")
+        return paint("⚡ WAF", "1;33"), "challenge", t("антибот / капча", "challenge / captcha")
     if any(r.get("no_ipv6") for r in rows):
         return paint("— no v6", "90"), "no_ipv6", t("нет IPv6", "no IPv6")
     codes = sorted({r.get("http_status") for r in rows if r.get("http_status")})
     if codes:
-        return paint(f"— HTTP {codes[0]}", "33"), "http_err", f"HTTP {codes[0]}"
+        return paint(f"— {codes[0]}", "33"), "http_err", f"HTTP {codes[0]}"
     return paint("?", "90"), "unknown", ""
 
 def _method_cell(rows, verdict_set, flags, lang, show_city=False):
@@ -465,7 +470,8 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
             return
         total_tracked += 1
         if kind == "ok":
-            if "HTTP" in strip_ansi(cell_txt) or "ключ" in strip_ansi(cell_txt) or "auth" in strip_ansi(cell_txt):
+            plain = strip_ansi(cell_txt).strip()
+            if plain.startswith("✓"):
                 http_ok += 1
             else:
                 regions_ok += 1
@@ -523,17 +529,40 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
     ):
         _add_google_row(extra_lbl, lambda f, s=extra_g: by_svc_fam[s].get(f, []))
 
-    # 3. Build AI Web + AI API card
-    ai_rows = []
-    for svc, label in AI_WEB_ORDER + AI_API_ORDER:
+    # 3. Build AI Web/IDE/Creative and AI API cards separately
+    ai_web_rows = []
+    ai_web_ok = 0
+    for svc, label in AI_WEB_ORDER:
         if svc not in by_svc_fam:
             continue
         cells = [label]
+        row_ok = False
         for fam in view_fams:
             cell_txt, kind, reason = _service_cell(by_svc_fam[svc].get(fam, []), verdict_set, flags, lang)
             cells.append(cell_txt)
             _track(label, fam, cell_txt, kind, reason)
-        ai_rows.append(cells)
+            if kind in ("ok", "diff"):
+                row_ok = True
+        if row_ok:
+            ai_web_ok += 1
+        ai_web_rows.append(cells)
+
+    ai_api_rows = []
+    ai_api_ok = 0
+    for svc, label in AI_API_ORDER:
+        if svc not in by_svc_fam:
+            continue
+        cells = [label]
+        row_ok = False
+        for fam in view_fams:
+            cell_txt, kind, reason = _service_cell(by_svc_fam[svc].get(fam, []), verdict_set, flags, lang)
+            cells.append(cell_txt)
+            _track(f"{label} API", fam, cell_txt, kind, reason)
+            if kind in ("ok", "diff"):
+                row_ok = True
+        if row_ok:
+            ai_api_ok += 1
+        ai_api_rows.append(cells)
 
     # 4. Build Core Platforms + ALL remaining services dynamically (zero lost services!)
     core_rows = []
@@ -632,7 +661,7 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
     # Header & Egress Routes Accent Block (┃)
     hdr_lines = []
     if ipregion_mode:
-        hdr_lines.append(paint("VPS Audit · IPRegion", "1;36") + paint("  v1.0.1", "90"))
+        hdr_lines.append(paint("VPS Audit · IPRegion", "1;36") + paint("  v1.1.0", "90"))
         hdr_lines.append("")
     multi_exit = False
     for fam in view_fams:
@@ -698,12 +727,23 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
         ))
         output.append("")
 
-    # Card 2: AI Web & API
-    if ai_rows:
+    # Card 2A: AI Web, IDE & Creative
+    if ai_web_rows:
         output.extend(render_card(
-            "◈ " + t("ИСКУССТВЕННЫЙ ИНТЕЛЛЕКТ — WEB И API", "AI SERVICES — WEB & API"),
-            _format_table(svc_headers, ai_rows, inner, allow_two_col=True),
+            "◈ " + t("AI · WEB, IDE И КРЕАТИВ", "AI · WEB, IDE & CREATIVE"),
+            _format_table(svc_headers, ai_web_rows, inner, allow_two_col=True),
             width=width,
+            summary=paint(f"{ai_web_ok}/{len(ai_web_rows)}", "90"),
+        ))
+        output.append("")
+
+    # Card 2B: AI API Providers
+    if ai_api_rows:
+        output.extend(render_card(
+            "◈ " + t("AI · API ПРОВАЙДЕРЫ", "AI · API PROVIDERS"),
+            _format_table(svc_headers, ai_api_rows, inner, allow_two_col=True),
+            width=width,
+            summary=paint(f"{ai_api_ok}/{len(ai_api_rows)}", "90"),
         ))
         output.append("")
 
@@ -847,10 +887,10 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
     legend = sep.join([
         paint("✓", "1;32") + " " + paint(t("доступно/регион", "available/region"), "90"),
         paint("○", "36") + " " + paint(t("edge/витрина", "edge/storefront"), "90"),
-        paint("✕", "1;31") + " " + paint(t("блок региона", "region blocked"), "90"),
+        paint("✕", "1;31") + " " + paint(t("регион", "region blocked"), "90"),
         paint("⊘", "1;31") + " " + paint(t("блок IP", "IP blocked"), "90"),
-        paint("⚡", "1;33") + " " + paint(t("защита", "challenge"), "90"),
-        paint("?", "90") + " " + paint(t("неизвестно", "unknown"), "90"),
+        paint("⚡", "1;33") + " " + paint("WAF", "90"),
+        paint("?", "90") + " " + paint(t("нет данных", "unknown"), "90"),
     ])
     output.extend(ansi_fit_lines([legend], width))
     return output

@@ -2,6 +2,23 @@
 
 Все значимые изменения проекта фиксируются в этом файле в формате [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 
+## [1.1.0] — 2026-12-25
+
+### VPS Audit (`vps/vps-audit.sh` v1.1.0)
+
+#### Добавлено
+- **Полный аудит всех AI (`--ai` / `--ai-only` и 6-й режим `VI ✦✦✦✦ AI Audit` в мастере)**:
+  - **26 AI Web, IDE и Creative платформ** на уровне `popular`: ChatGPT, Claude, Sora, Grok, Copilot, Perplexity, DeepSeek, Le Chat (Mistral), Cursor, Windsurf, Midjourney, ElevenLabs, Suno, Runway, Manus, v0, Lovable, Character.AI, Hugging Face, Poe, Meta AI, Qwen, Kimi, GLM, MiniMax, Doubao.
+  - **30 AI API провайдеров** (включая `Gemini API`): OpenAI, Anthropic, Grok, OpenRouter, Groq, Together, Fireworks, Cohere, Cerebras, Replicate, DeepSeek, Mistral, Perplexity, Hugging Face, ElevenLabs, NVIDIA NIM, SambaNova, GitHub Copilot, Cursor, Qwen/CN, Kimi/CN, GLM/CN, MiniMax/CN, Doubao, SiliconFlow.
+  - **4 новых нативных маркера страны AI**: Microsoft Copilot (`regionCode` из `/c/api/user`), Cursor (`logoCountry` cookie), ElevenLabs (`geo_country` cookie) и Midjourney (`initialGeo.country`).
+- **Минималистичный UI 2026**: раздельные карточки `◈ AI · WEB, IDE И КРЕАТИВ` и `◈ AI · API ПРОВАЙДЕРЫ` со счётчиками `ok/total` в заголовке, лаконичные ячейки (`✓ 401`, `✓ 200`, `○ 🇳🇱 NL`, `⚡ WAF`) без визуального шума и с автоматической двухколоночной сеткой.
+
+#### Исправлено
+- Детекция AWS WAF (`x-amzn-waf-action: challenge`/`captcha`) для точного определения `⚡ WAF` вместо ложного `HTTP 202` (DeepSeek Web, ESPN).
+- Классификация `HTTP 400` с `missing required Authorization header` на `GitHub Copilot API` как `auth_required` (`✓ 400`).
+- Fallback-извлечение страны из ARIN `RDAP` `entities[].vcardArray` при отсутствии корневого поля `country`.
+- Исправлена редирект-петля `VK` (`m.vk.com`), удалены мёртвые домены (`crackle`, `hboasia`, `showmax`) и дубль `qwen_web`.
+
 ## [1.0.1] — 2026-12-22
 
 ### VPS Audit (`vps/vps-audit.sh` v1.0.1)

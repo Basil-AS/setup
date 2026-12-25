@@ -269,6 +269,22 @@ for s, l, u in [
  ('openai_api', 'OpenAI API', 'https://api.openai.com/v1/models'),
  ('anthropic_api', 'Anthropic API', 'https://api.anthropic.com/v1/models'),
  ('grok_api', 'Grok API', 'https://api.x.ai/v1/models'),
+ ('openrouter_api', 'OpenRouter API', 'https://openrouter.ai/api/v1/auth/key'),
+ ('groq_api', 'Groq API', 'https://api.groq.com/openai/v1/models'),
+ ('together_api', 'Together API', 'https://api.together.xyz/v1/models'),
+ ('fireworks_api', 'Fireworks API', 'https://api.fireworks.ai/inference/v1/models'),
+ ('cohere_api', 'Cohere API', 'https://api.cohere.com/v1/models'),
+ ('cerebras_api', 'Cerebras API', 'https://api.cerebras.ai/v1/models'),
+ ('replicate_api', 'Replicate API', 'https://api.replicate.com/v1/models'),
+ ('deepseek_api', 'DeepSeek API', 'https://api.deepseek.com/models'),
+ ('mistral_api', 'Mistral API', 'https://api.mistral.ai/v1/models'),
+ ('perplexity_api', 'Perplexity API', 'https://api.perplexity.ai/chat/completions'),
+ ('hf_api', 'Hugging Face API', 'https://huggingface.co/api/whoami-v2'),
+ ('elevenlabs_api', 'ElevenLabs API', 'https://api.elevenlabs.io/v1/user'),
+ ('nvidia_api', 'NVIDIA NIM API', 'https://integrate.api.nvidia.com/v1/models'),
+ ('sambanova_api', 'SambaNova API', 'https://api.sambanova.ai/v1/models'),
+ ('github_copilot_api', 'GitHub Copilot API', 'https://api.githubcopilot.com/models'),
+ ('cursor_api', 'Cursor API', 'https://api2.cursor.sh/'),
  ('qwen_api', 'Qwen API', 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1/models'),
  ('qwen_cn', 'Qwen CN API', 'https://dashscope.aliyuncs.com/compatible-mode/v1/models'),
  ('kimi_api', 'Kimi API', 'https://api.moonshot.ai/v1/models'),
@@ -279,23 +295,24 @@ for s, l, u in [
  ('minimax_cn', 'MiniMax CN API', 'https://api.minimaxi.com/v1/models'),
  ('doubao_api', 'Doubao API', 'https://ark.cn-beijing.volces.com/api/v3/models'),
  ('siliconflow_api', 'SiliconFlow API', 'https://api.siliconflow.cn/v1/models'),
- ('deepseek_api', 'DeepSeek API', 'https://api.deepseek.com/models'),
- ('mistral_api', 'Mistral API', 'https://api.mistral.ai/v1/models'),
- ('perplexity_api', 'Perplexity API', 'https://api.perplexity.ai/chat/completions'),
 ]:
     extra_hdrs = ('anthropic-version: 2023-06-01',) if s == 'anthropic_api' else (('Content-Type: application/json',) if s == 'perplexity_api' else ())
     extra_data = '{}' if s == 'perplexity_api' else ''
-    CATALOG.append(P(s, l, 'api_http', u, 'http', 'availability', 2 if s in ('gemini_api', 'openai_api', 'anthropic_api', 'grok_api', 'deepseek_api', 'mistral_api', 'perplexity_api', 'qwen_api', 'qwen_cn', 'kimi_api', 'kimi_cn', 'glm_api', 'glm_cn', 'minimax_api', 'minimax_cn', 'doubao_api', 'siliconflow_api') else 3,
-                     headers=extra_hdrs, data=extra_data))
+    CATALOG.append(P(s, l, 'api_http', u, 'http', 'availability', 2, headers=extra_hdrs, data=extra_data))
 
 for s, l, u, n in [
  ('disney', 'Disney+', 'https://www.disneyplus.com/', 2), ('netflix', 'Netflix', 'https://www.netflix.com/', 2),
  ('spotify', 'Spotify', 'https://open.spotify.com/', 2), ('spotify_signup', 'Spotify Signup', 'https://www.spotify.com/signup', 2),
  ('reddit_guest', 'Reddit Guest', 'https://www.reddit.com/', 2), ('hulu', 'Hulu', 'https://www.hulu.com/', 3),
  ('max', 'HBO Max', 'https://www.max.com/', 3), ('amazon', 'Amazon', 'https://www.amazon.com/', 3),
- ('grok', 'Grok', 'https://grok.com/', 3), ('qwen', 'Qwen', 'https://chat.qwen.ai/', 3),
- ('perplexity', 'Perplexity', 'https://www.perplexity.ai/', 3), ('deepseek', 'DeepSeek', 'https://chat.deepseek.com/', 3),
- ('mistral', 'Le Chat', 'https://chat.mistral.ai/', 3), ('copilot', 'Copilot', 'https://copilot.microsoft.com/', 3),
+ ('grok', 'Grok', 'https://grok.com/', 2), ('qwen', 'Qwen', 'https://chat.qwen.ai/', 2),
+ ('perplexity', 'Perplexity', 'https://www.perplexity.ai/', 2), ('deepseek', 'DeepSeek', 'https://chat.deepseek.com/', 2),
+ ('mistral', 'Le Chat', 'https://chat.mistral.ai/', 2), ('copilot', 'Copilot', 'https://copilot.microsoft.com/', 2),
+ ('cursor', 'Cursor', 'https://cursor.com/', 2), ('windsurf', 'Windsurf', 'https://windsurf.com/', 2),
+ ('midjourney', 'Midjourney', 'https://www.midjourney.com/', 2), ('elevenlabs', 'ElevenLabs', 'https://elevenlabs.io/', 2),
+ ('suno', 'Suno', 'https://suno.com/', 2), ('runway', 'Runway', 'https://runwayml.com/', 2),
+ ('manus', 'Manus', 'https://manus.im/', 2), ('v0', 'v0', 'https://v0.dev/', 2),
+ ('lovable', 'Lovable', 'https://lovable.dev/', 2), ('character_ai', 'Character.AI', 'https://character.ai/', 2),
  ('dazn', 'DAZN', 'https://www.dazn.com/', 3), ('paramount', 'Paramount+', 'https://www.paramountplus.com/', 3),
  ('bbc', 'BBC iPlayer', 'https://www.bbc.co.uk/iplayer', 3), ('itvx', 'ITVX', 'https://www.itv.com/', 3),
  ('peacock', 'Peacock', 'https://www.peacocktv.com/', 3), ('crunchyroll', 'Crunchyroll', 'https://www.crunchyroll.com/', 3),
@@ -305,13 +322,13 @@ for s, l, u, n in [
  ('niconico', 'Niconico', 'https://www.nicovideo.jp/', 3), ('viu', 'Viu', 'https://www.viu.com/', 3),
  ('hotstar', 'JioHotstar', 'https://www.hotstar.com/', 3), ('sonyliv', 'SonyLIV', 'https://www.sonyliv.com/', 3),
  ('ivi', 'Ivi', 'https://www.ivi.ru/', 3), ('kinopoisk', 'Kinopoisk', 'https://www.kinopoisk.ru/', 3),
- ('vk', 'VK Video', 'https://vkvideo.ru/', 3), ('rutube', 'Rutube', 'https://rutube.ru/', 3),
+ ('vk', 'VK', 'https://m.vk.com/', 3), ('rutube', 'Rutube', 'https://rutube.ru/', 3),
  ('pandora', 'Pandora', 'https://www.pandora.com/', 3), ('tidal', 'Tidal', 'https://tidal.com/', 3),
  ('soundcloud', 'SoundCloud', 'https://soundcloud.com/', 3), ('bandcamp', 'Bandcamp', 'https://bandcamp.com/', 3),
  ('espn', 'ESPN', 'https://www.espn.com/', 3), ('nba', 'NBA', 'https://www.nba.com/', 3),
  ('f1', 'F1 TV', 'https://f1tv.formula1.com/', 3), ('fubo', 'Fubo', 'https://www.fubo.tv/', 3),
  ('crave', 'Crave', 'https://www.crave.ca/', 3), ('stan', 'Stan', 'https://www.stan.com.au/', 3),
- ('tvnz', 'TVNZ', 'https://www.tvnz.co.nz/', 3), ('showmax', 'Showmax', 'https://www.showmax.com/', 3),
+ ('tvnz', 'TVNZ', 'https://www.tvnz.co.nz/', 3),
  ('wavve', 'Wavve', 'https://www.wavve.com/', 3), ('tving', 'TVING', 'https://www.tving.com/', 3),
  ('coupang', 'Coupang Play', 'https://www.coupangplay.com/', 3), ('mytv', 'myTV SUPER', 'https://www.mytvsuper.com/', 3),
  ('now', 'NOW', 'https://www.nowtv.com/', 3), ('sky', 'Sky', 'https://www.sky.com/', 3),
@@ -331,11 +348,9 @@ CATALOG += [
  P('sling', 'Sling TV', 'geo', 'https://p-geo.movetv.com/geo', 'json', n=3, path='country'),
  P('iqiyi', 'iQIYI', 'client_header', 'https://www.iq.com/', 'header', n=3, path=r'(?im)^x-custom-client-ip:[^\r\n]*:([A-Z]{2})\s*$'),
  P('catchplay', 'Catchplay+', 'geo', 'https://sunapi.catchplay.com/geo', 'field', n=3, path='isoCode'),
- P('hboasia', 'HBO GO Asia', 'geog', 'https://api2.hbogoasia.com/v1/geog', 'field', n=3, path='country'),
  P('francetv', 'France TV', 'edge_geo', 'https://geo-info.ftven.fr/ws/edgescape.json', 'json', n=3, path='reponse.geo_info.country_code'),
  P('tvb', 'TVBAnywhere', 'geoip', 'https://uapisfm.tvbanywhere.com.sg/geoip/check/platform/android', 'json', n=3, path='country'),
  P('sbs', 'SBS on Demand', 'network', 'https://www.sbs.com.au/api/v3/network', 'field', n=3, path='country_code'),
- P('crackle', 'Crackle', 'region_header', 'https://prod-api.crackle.com/appconfig', 'header', n=3, path=r'(?im)^x-crackle-region:\s*([A-Z]{2})\s*$'),
  P('nhk', 'NHK+', 'geoip', 'https://location-plus.nhk.jp/geoip/area.json', 'field', n=3, path='country_code'),
  P('bilibili', 'Bilibili', 'zone', 'https://api.bilibili.com/x/web-interface/zone', 'bilibili', n=2),
  P('fubo', 'Fubo', 'location', 'https://api.fubo.tv/v3/location', 'field', n=3, path='country_code2', headers=('Origin: https://www.fubo.tv', 'Referer: https://www.fubo.tv/')),
@@ -352,13 +367,17 @@ CATALOG += [
  P('sonyliv', 'SonyLIV', 'user_location', 'https://apiv2.sonyliv.com/AGL/1.4/A/ENG/WEB/ALL/USER/ULD', 'field', n=3, path='country_code'),
  P('youtube_music', 'YouTube Music', 'page_region', 'https://music.youtube.com/', 'regex', path=r'"INNERTUBE_CONTEXT_GL"\s*:\s*"([A-Z]{2})"'),
  P('youtube_premium', 'YouTube Premium', 'page_region', 'https://www.youtube.com/premium', 'regex', path=r'"INNERTUBE_CONTEXT_GL"\s*:\s*"([A-Z]{2})"'),
- P('sora', 'Sora', 'web', 'https://sora.com/', 'http', 'availability', 2),
+ P('sora', 'Sora', 'web', 'https://sora.chatgpt.com/', 'http', 'availability', 2),
  P('chatgpt', 'ChatGPT', 'edge_client_location', 'https://chatgpt.com/cdn-cgi/trace', 'regex', 'service_edge_geo', 1, path=r'(?m)^loc=([A-Z]{2})$'),
  P('claude', 'Claude', 'edge_client_location', 'https://claude.ai/cdn-cgi/trace', 'regex', 'service_edge_geo', 1, path=r'(?m)^loc=([A-Z]{2})$'),
- P('sora', 'Sora', 'edge_client_location', 'https://sora.com/cdn-cgi/trace', 'regex', 'service_edge_geo', 2, path=r'(?m)^loc=([A-Z]{2})$'),
+ P('sora', 'Sora', 'edge_client_location', 'https://sora.chatgpt.com/cdn-cgi/trace', 'regex', 'service_edge_geo', 2, path=r'(?m)^loc=([A-Z]{2})$'),
  P('chatgpt', 'ChatGPT', 'compliance', 'https://api.openai.com/compliance/cookie_requirements', 'http', 'availability', 2),
  P('grok', 'Grok', 'web_region', 'https://grok.com/', 'response_region', n=2),
  P('claude', 'Claude', 'bootstrap_country', 'https://claude.ai/api/bootstrap', 'response_region', n=2, headers=('Anthropic-Client-Platform: android', 'User-Agent: Claude com.anthropic.claude/1.261023.20 (Android 30) Claude/1.261023.20')),
+ P('copilot', 'Copilot', 'user_region', 'https://copilot.microsoft.com/c/api/user', 'json', 'service_region', 2, path='regionCode'),
+ P('cursor', 'Cursor', 'country_cookie', 'https://cursor.com/', 'cookie', 'service_region', 2, path=r'(?im)^set-cookie:[^\r\n]*?\blogoCountry=([A-Z]{2})(?:[;,\s]|$)'),
+ P('elevenlabs', 'ElevenLabs', 'country_cookie', 'https://elevenlabs.io/', 'cookie', 'service_region', 2, path=r'(?im)^set-cookie:[^\r\n]*?\bgeo_country=([A-Z]{2})(?:[;,\s]|$)'),
+ P('midjourney', 'Midjourney', 'initial_geo', 'https://www.midjourney.com/', 'regex', 'service_region', 2, path=r'"initialGeo"\s*:\s*\{\s*"country"\s*:\s*"([A-Z]{2})"'),
 ]
 
 # Geographic breadth from the regional references; country parsing is attempted
@@ -403,10 +422,10 @@ for s, l, u in [
  ('google_shopping', 'Google Shopping', 'https://shopping.google.com/'), ('google_translate', 'Google Translate', 'https://translate.google.com/'),
  ('huggingface', 'Hugging Face', 'https://huggingface.co/'), ('poe', 'Poe', 'https://poe.com/'),
  ('meta_ai', 'Meta AI', 'https://www.meta.ai/'), ('kimi', 'Kimi', 'https://www.kimi.com/'),
- ('qwen_web', 'Qwen Web', 'https://chat.qwen.ai/'), ('glm', 'GLM', 'https://chat.z.ai/'),
- ('minimax', 'MiniMax', 'https://www.minimax.io/'), ('doubao', 'Doubao', 'https://www.doubao.com/'),
+ ('glm', 'GLM', 'https://chat.z.ai/'), ('minimax', 'MiniMax', 'https://www.minimax.io/'),
+ ('doubao', 'Doubao', 'https://www.doubao.com/'),
 ]:
-    lvl = 2 if s in ('instagram', 'google_maps') else 3
+    lvl = 2 if s in ('instagram', 'google_maps', 'huggingface', 'poe', 'meta_ai', 'kimi', 'glm', 'minimax', 'doubao') else 3
     if s == 'facebook':
         hdrs = ('Sec-Fetch-Mode: navigate', 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8')
     elif s == 'google_maps':
@@ -562,6 +581,23 @@ def extract(p, body, headers, effective=None):
             val = val or at(obj, 'country')
         if p.service == 'claude':
             val = val or at(obj, 'country') or at(obj, 'region.country')
+        if p.service == 'rdap' and not val and isinstance(obj, dict):
+            for ent in (obj.get('entities') or []):
+                vc = ent.get('vcardArray') if isinstance(ent, dict) else None
+                if isinstance(vc, list) and len(vc) > 1 and isinstance(vc[1], list):
+                    for item in vc[1]:
+                        if isinstance(item, list) and len(item) >= 4 and item[0] == 'adr':
+                            lbl = item[1].get('label') if isinstance(item[1], dict) else None
+                            if isinstance(lbl, str):
+                                last_ln = lbl.strip().splitlines()[-1].strip()
+                                if country(last_ln):
+                                    val = last_ln
+                                    break
+                            if isinstance(item[3], list) and len(item[3]) >= 7 and country(item[3][6]):
+                                val = item[3][6]
+                                break
+                if val:
+                    break
         city = at(obj, 'city') or at(obj, 'location.city') or at(obj, 'data.city')
         if isinstance(city, dict):
             city = city.get('name') or at(city, 'names.en')
@@ -797,9 +833,14 @@ def classify(p, family, code, body, headers, error=None, ms=None, effective=None
             r['error'] = 'provider_ip_mismatch'
             return r
     lower = body.lower()
+    lower_hdrs = (headers or '').lower()
     if error:
         return r
-    if any(x in lower for x in CHALLENGE) or (effective and urlsplit(effective).path.startswith('/sorry/')):
+    if (
+        any(x in lower for x in CHALLENGE)
+        or (effective and urlsplit(effective).path.startswith('/sorry/'))
+        or ('x-amzn-waf-action:' in lower_hdrs and ('challenge' in lower_hdrs or 'captcha' in lower_hdrs))
+    ):
         if p.parser == 'google_search_access':
             r.update(status='ip_blocked', error='challenge')
         else:
@@ -922,7 +963,7 @@ def classify(p, family, code, body, headers, error=None, ms=None, effective=None
             return r
         if any(x in lower for x in BLOCK):
             r.update(status='region_rejected', error='explicit_region_message')
-        elif code == 401 or (code == 403 and p.service.endswith(('_api', '_cn')) and any(x in lower for x in AUTH_REQUIRED_403)):
+        elif code == 401 or (code in (400, 403) and p.service.endswith(('_api', '_cn')) and any(x in lower for x in AUTH_REQUIRED_403 + ('missing required authorization header', 'missing authorization'))):
             r.update(status='auth_required', error='credentials_not_supplied')
         elif code == 403 and (p.service == 'reddit_guest' or p.service.endswith(('_api', '_cn'))):
             r.update(status='ip_blocked', error='http_403_ip_blocked')
@@ -1265,7 +1306,16 @@ def _check_google_maps_geolocation(http, family, bind, proxy, timeout, api_key):
     r['error'] = 'geocode_unavailable'
     return [r]
 
-def run(level, families, bind, proxy, timeout, addresses, emit, progress=lambda done, total: None, fixture=None, bind6='', yt_lang='ru', groups=None, services=None, google_maps_key=''):
+AI_GROUP_SERVICES = frozenset((
+    'chatgpt', 'claude', 'sora', 'gemini', 'aistudio', 'notebooklm', 'grok', 'mistral',
+    'copilot', 'qwen', 'perplexity', 'deepseek', 'cursor', 'windsurf', 'midjourney',
+    'elevenlabs', 'suno', 'runway', 'manus', 'v0', 'lovable', 'character_ai',
+    'huggingface', 'poe', 'meta_ai', 'kimi', 'glm', 'minimax', 'doubao',
+))
+
+def run(level, families, bind, proxy, timeout, addresses, emit, progress=None, fixture=None, bind6='', yt_lang='ru', groups=None, services=None, google_maps_key=''):
+    if progress is None:
+        progress = lambda done, total: None
     selected = [(p, f) for p in CATALOG if p.level <= level for f in families]
     if groups or services:
         gset = set(groups or ())
@@ -1283,7 +1333,7 @@ def run(level, families, bind, proxy, timeout, addresses, emit, progress=lambda 
                 return True
             if 'geoip' in gset and p.kind in ('geoip', 'registry'):
                 return True
-            if 'ai' in gset and (p.service in ('chatgpt', 'claude', 'sora', 'gemini', 'aistudio', 'notebooklm', 'grok', 'mistral', 'copilot', 'qwen', 'perplexity', 'deepseek') or p.service.endswith(('_api', '_cn'))):
+            if 'ai' in gset and (p.service in AI_GROUP_SERVICES or p.service.endswith(('_api', '_cn'))):
                 return True
             if 'availability' in gset and p.kind == 'availability':
                 return True
