@@ -1,19 +1,20 @@
 #!/usr/bin/env bash
 # VPS Audit: bounded, read-only-first Linux VPS inspection.
 set -u
-VERSION=1.0.1
+VERSION=1.1.0
 verbose=0; no_live=0; no_color=0; help_requested=0; started_seconds=$SECONDS
 original_locale="${LC_ALL:-${LC_MESSAGES:-${LANG:-C}}}"
 export LC_ALL=C
 mode=quick; json=''; family_filter=''; bind=''; proxy=''; browser=0; browser_dir=''; lang=ru; iperf_target=''; speedtest_region=''
 services_level=auto; interactive=auto; color_choice=auto; argv_count=$#
-ipregion_mode=0; emoji=1; mask_ip=0; geoip_breakdown=0; show_attention=1; list_services=0
+ipregion_mode=0; ai_only=0; emoji=1; mask_ip=0; geoip_breakdown=0; show_attention=1; list_services=0
 req_groups=''; req_services=''; yt_lang=ru; custom_timeout=''; google_maps_key="${GOOGLE_MAPS_API_KEY:-}"
 while [ "$#" -gt 0 ]; do
  x=$1; shift
  case "$x" in
  --quick) mode=quick;; --standard) mode=standard;; --full) mode=full;; --max) mode=max;;
  --ipregion|--regions-only) ipregion_mode=1; mode=standard;;
+ --ai|--ai-only) ai_only=1; ipregion_mode=1; mode=standard; req_groups='ai,geoip';;
  --interactive) interactive=yes;; --non-interactive) interactive=no;;
  --services=basic|--services=popular|--services=all|--services=none) services_level=${x#*=};;
  --group=*) req_groups="${req_groups:+${req_groups},}${x#*=}";;
@@ -69,16 +70,18 @@ if [ "$help_requested" = 1 ]; then
    '  Без аргументов: интерактивное меню; без TTY — быстрый тест.' \
    '  Русский по умолчанию. --lang=en — английский; --lang=auto — по локали.' \
    '  --ipregion — быстрый дашборд геолокации, платформ, AI, GeoIP и CDN.' \
+   '  --ai — мгновенный аудит всех 55+ AI (Web, IDE, Creative и API) + GeoIP.' \
    '  --verbose — подробные сведения; --no-live — без живого прогресса.'
  else
   printf '%s\n' 'VPS Audit — Linux VPS & service region diagnostics (2026)' \
    '  No args: interactive TTY; non-TTY defaults to quick.' \
    '  Russian by default; --lang=en or --lang=auto select English or locale.' \
    '  --ipregion: fast IPRegion dashboard (platforms, AI, GeoIP, CDN).' \
+   '  --ai: fast audit of all 55+ AI services (Web, IDE, Creative & API) + GeoIP.' \
    '  --verbose: detailed diagnostics; --no-live: disable live progress.'
  fi
  printf '%s\n' \
-  '  --quick | --standard | --full | --max | --ipregion' \
+  '  --quick | --standard | --full | --max | --ipregion | --ai' \
   '  --interactive | --non-interactive' \
   '  --services=basic|popular|all|none  --group=platforms,ai,availability,geoip,cdn' \
   '  --service=NAME[,NAME...]  --list-services' \
@@ -98,10 +101,16 @@ if [ "$list_services" = 1 ]; then
   'platforms/tiktok' 'platforms/apple' 'platforms/steam' 'platforms/microsoft' 'platforms/bing' \
   'platforms/ookla' 'platforms/jetbrains' 'platforms/playstation' 'platforms/primevideo' \
   'platforms/deezer' 'platforms/max' \
-  'ai/gemini_web' 'ai/gemini_api' 'ai/openai_api' 'ai/anthropic_api' 'ai/grok_api' \
-  'ai/deepseek_api' 'ai/mistral_api' 'ai/perplexity_api' 'ai/qwen_api' 'ai/qwen_cn' \
-  'ai/kimi_api' 'ai/kimi_cn' 'ai/glm_api' 'ai/glm_cn' 'ai/minimax_api' 'ai/minimax_cn' \
-  'ai/doubao_api' 'ai/siliconflow_api' \
+  'ai/chatgpt' 'ai/claude' 'ai/sora' 'ai/grok' 'ai/copilot' 'ai/perplexity' 'ai/deepseek' \
+  'ai/mistral' 'ai/cursor' 'ai/windsurf' 'ai/midjourney' 'ai/elevenlabs' 'ai/suno' 'ai/runway' \
+  'ai/manus' 'ai/v0' 'ai/lovable' 'ai/character_ai' 'ai/huggingface' 'ai/poe' 'ai/meta_ai' \
+  'ai/qwen' 'ai/kimi' 'ai/glm' 'ai/minimax' 'ai/doubao' \
+  'ai/gemini_api' 'ai/openai_api' 'ai/anthropic_api' 'ai/grok_api' 'ai/openrouter_api' \
+  'ai/groq_api' 'ai/together_api' 'ai/fireworks_api' 'ai/cohere_api' 'ai/cerebras_api' \
+  'ai/replicate_api' 'ai/deepseek_api' 'ai/mistral_api' 'ai/perplexity_api' 'ai/hf_api' \
+  'ai/elevenlabs_api' 'ai/nvidia_api' 'ai/sambanova_api' 'ai/github_copilot_api' 'ai/cursor_api' \
+  'ai/qwen_api' 'ai/qwen_cn' 'ai/kimi_api' 'ai/kimi_cn' 'ai/glm_api' 'ai/glm_cn' \
+  'ai/minimax_api' 'ai/minimax_cn' 'ai/doubao_api' 'ai/siliconflow_api' \
   'availability/youtube_premium' 'availability/youtube_noads' 'availability/google_search' \
   'availability/spotify_signup' 'availability/disney' 'availability/reddit_guest' \
   'availability/aistudio' 'availability/notebooklm' \
@@ -897,22 +906,32 @@ run_wizard(){
       "$(say 'II  ■■□□  Обычный|Расширенные сервисы, без fio (рекомендуется)' 'II  ■■□□  Standard|Wider services, no fio (recommended)')|cyan" \
       "$(say 'III ■■■□  Полный|CPU, криптография, диск, сеть и репутация' 'III ■■■□  Full|CPU, crypto, disk, network and reputation')|magenta" \
       "$(say 'IV  ■■■■  Максимальный|Увеличенные лимиты и полный каталог' 'IV  ■■■■  Maximum|Higher limits and whole catalog')|yellow" \
-      "$(say 'V   ◈◈◈◈  IPRegion|Только геолокация, платформы, AI, GeoIP и CDN' 'V   ◈◈◈◈  IPRegion|Only geolocation, platforms, AI, GeoIP & CDN')|cyan" || rc=$?
+      "$(say 'V   ◈◈◈◈  IPRegion|Только геолокация, платформы, AI, GeoIP и CDN' 'V   ◈◈◈◈  IPRegion|Only geolocation, platforms, AI, GeoIP & CDN')|cyan" \
+      "$(say 'VI  ✦✦✦✦  AI Audit|Все 55+ AI Web, IDE и API + Gemini и GeoIP' 'VI  ✦✦✦✦  AI Audit|All 55+ AI Web, IDE & API + Gemini & GeoIP')|magenta" || rc=$?
     if ((rc==0)); then
      profile_default=$REPLY
-     ipregion_mode=0
-     case "$REPLY" in 1) mode=quick;;2) mode=standard;;3) mode=full;;4) mode=max;;5) ipregion_mode=1; mode=standard;; esac
+     ipregion_mode=0; ai_only=0; req_groups=''
+     case "$REPLY" in
+      1) mode=quick;;
+      2) mode=standard;;
+      3) mode=full;;
+      4) mode=max;;
+      5) ipregion_mode=1; mode=standard;;
+      6) ai_only=1; ipregion_mode=1; mode=standard; req_groups='ai,geoip'; services_level=popular;;
+     esac
     fi;;
    2)
     choose_tty "$(say '02 / СЕМЕЙСТВО IP' '02 / IP FAMILY')" "$family_default" 'IPv4 + IPv6' "$(say 'Только IPv4' 'IPv4 only')" "$(say 'Только IPv6' 'IPv6 only')" || rc=$?
     if ((rc==0)); then family_default=$REPLY; case "$REPLY" in 1) family_filter='';;2) family_filter=4;;3) family_filter=6;; esac; fi;;
    3)
-    choose_tty "$(say '03 / СЕРВИСЫ' '03 / SERVICES')" "$service_default" \
-      "$(say 'Базовые|Google, ChatGPT, Claude, Gemini, YouTube' 'Basic|Google, ChatGPT, Claude, Gemini, YouTube')" \
-      "$(say 'Популярные|Netflix, Disney+, Spotify, Twitch, AI и GeoIP' 'Popular|Netflix, Disney+, Spotify, Twitch, AI & GeoIP')" \
-      "$(say 'Все|Расширенный каталог медиа и платформ' 'All|Extended media and platform catalog')" \
-      "$(say 'Без сервисов|Только системные проверки' 'None|System checks only')" || rc=$?
-    if ((rc==0)); then service_default=$REPLY; case "$REPLY" in 1) services_level=basic;;2) services_level=popular;;3) services_level=all;;4) services_level=none;; esac; fi;;
+    if [ "$ai_only" = 0 ]; then
+     choose_tty "$(say '03 / СЕРВИСЫ' '03 / SERVICES')" "$service_default" \
+       "$(say 'Базовые|Google, ChatGPT, Claude, Gemini, YouTube' 'Basic|Google, ChatGPT, Claude, Gemini, YouTube')" \
+       "$(say 'Популярные|Netflix, Disney+, Spotify, Twitch, AI и GeoIP' 'Popular|Netflix, Disney+, Spotify, Twitch, AI & GeoIP')" \
+       "$(say 'Все|Расширенный каталог медиа и платформ' 'All|Extended media and platform catalog')" \
+       "$(say 'Без сервисов|Только системные проверки' 'None|System checks only')" || rc=$?
+     if ((rc==0)); then service_default=$REPLY; case "$REPLY" in 1) services_level=basic;;2) services_level=popular;;3) services_level=all;;4) services_level=none;; esac; fi
+    fi;;
    4)
     if profile_heavy && [ "$ipregion_mode" = 0 ]; then
      choose_tty "$(say '04 / НАСТРОЙКИ НАГРУЗКИ' '04 / LOAD SETTINGS')" 1 \
@@ -924,7 +943,7 @@ run_wizard(){
     ui_start "$(say 'Параметр' 'Parameter')" 25 14 "$(say 'Значение' 'Value')" 30 12
     ui_cells "$(say 'Режим' 'Profile')" "" "$(profile_name)" "$CN"
     ui_cells "IP" "" "IPv${family_filter:-4 + IPv6}" ""
-    ui_cells "$(say 'Сервисы' 'Services')" "" "$(services_name)" ""
+    ui_cells "$(say 'Сервисы' 'Services')" "" "$([ "$ai_only" = 1 ] && say 'Все AI + GeoIP' 'All AI + GeoIP' || services_name)" ""
     ui_cells "$(say 'Оформление' 'Display')" "" "$([ "$emoji" = 1 ] && say 'флаги стран вкл' 'country flags on' || say 'ASCII/текст' 'plain') · $([ "$mask_ip" = 1 ] && say 'IP скрыт' 'IP masked' || say 'IP открыт' 'IP shown')" ""
     cfg_block=$(ui_close)
     rm -f -- "$ui_file"; ui_table=0; ui_file=''; ui_card_title=''
@@ -950,13 +969,14 @@ run_wizard(){
   esac
   case "$rc" in
    0) step=$((step+1));;
-   10) ((step>1)) && step=$((step-1)); if ((step==4)) && { ! profile_heavy || [ "$ipregion_mode" = 1 ]; }; then step=3; fi;;
+   10) ((step>1)) && step=$((step-1)); if ((step==4)) && { ! profile_heavy || [ "$ipregion_mode" = 1 ]; }; then step=3; fi; if ((step==3)) && [ "$ai_only" = 1 ]; then step=2; fi;;
    *) return "$rc";;
   esac
  done
  exec 9>&-
 }
 profile_name(){
+ if [ "$ai_only" = 1 ]; then say 'VI  ✦✦✦✦  AI Audit' 'VI  ✦✦✦✦  AI Audit'; return; fi
  if [ "$ipregion_mode" = 1 ]; then say 'V   ◈◈◈◈  IPRegion' 'V   ◈◈◈◈  IPRegion'; return; fi
  case "$mode" in quick) say 'I   ■□□□  Быстрый' 'I   ■□□□  Quick';; standard) say 'II  ■■□□  Обычный' 'II  ■■□□  Standard';; full) say 'III ■■■□  Полный' 'III ■■■□  Full';; max) say 'IV  ■■■■  Максимальный' 'IV  ■■■■  Maximum';; esac
 }
@@ -1939,6 +1959,22 @@ for s, l, u in [
  ('openai_api', 'OpenAI API', 'https://api.openai.com/v1/models'),
  ('anthropic_api', 'Anthropic API', 'https://api.anthropic.com/v1/models'),
  ('grok_api', 'Grok API', 'https://api.x.ai/v1/models'),
+ ('openrouter_api', 'OpenRouter API', 'https://openrouter.ai/api/v1/auth/key'),
+ ('groq_api', 'Groq API', 'https://api.groq.com/openai/v1/models'),
+ ('together_api', 'Together API', 'https://api.together.xyz/v1/models'),
+ ('fireworks_api', 'Fireworks API', 'https://api.fireworks.ai/inference/v1/models'),
+ ('cohere_api', 'Cohere API', 'https://api.cohere.com/v1/models'),
+ ('cerebras_api', 'Cerebras API', 'https://api.cerebras.ai/v1/models'),
+ ('replicate_api', 'Replicate API', 'https://api.replicate.com/v1/models'),
+ ('deepseek_api', 'DeepSeek API', 'https://api.deepseek.com/models'),
+ ('mistral_api', 'Mistral API', 'https://api.mistral.ai/v1/models'),
+ ('perplexity_api', 'Perplexity API', 'https://api.perplexity.ai/chat/completions'),
+ ('hf_api', 'Hugging Face API', 'https://huggingface.co/api/whoami-v2'),
+ ('elevenlabs_api', 'ElevenLabs API', 'https://api.elevenlabs.io/v1/user'),
+ ('nvidia_api', 'NVIDIA NIM API', 'https://integrate.api.nvidia.com/v1/models'),
+ ('sambanova_api', 'SambaNova API', 'https://api.sambanova.ai/v1/models'),
+ ('github_copilot_api', 'GitHub Copilot API', 'https://api.githubcopilot.com/models'),
+ ('cursor_api', 'Cursor API', 'https://api2.cursor.sh/'),
  ('qwen_api', 'Qwen API', 'https://dashscope-intl.aliyuncs.com/compatible-mode/v1/models'),
  ('qwen_cn', 'Qwen CN API', 'https://dashscope.aliyuncs.com/compatible-mode/v1/models'),
  ('kimi_api', 'Kimi API', 'https://api.moonshot.ai/v1/models'),
@@ -1949,23 +1985,24 @@ for s, l, u in [
  ('minimax_cn', 'MiniMax CN API', 'https://api.minimaxi.com/v1/models'),
  ('doubao_api', 'Doubao API', 'https://ark.cn-beijing.volces.com/api/v3/models'),
  ('siliconflow_api', 'SiliconFlow API', 'https://api.siliconflow.cn/v1/models'),
- ('deepseek_api', 'DeepSeek API', 'https://api.deepseek.com/models'),
- ('mistral_api', 'Mistral API', 'https://api.mistral.ai/v1/models'),
- ('perplexity_api', 'Perplexity API', 'https://api.perplexity.ai/chat/completions'),
 ]:
     extra_hdrs = ('anthropic-version: 2023-06-01',) if s == 'anthropic_api' else (('Content-Type: application/json',) if s == 'perplexity_api' else ())
     extra_data = '{}' if s == 'perplexity_api' else ''
-    CATALOG.append(P(s, l, 'api_http', u, 'http', 'availability', 2 if s in ('gemini_api', 'openai_api', 'anthropic_api', 'grok_api', 'deepseek_api', 'mistral_api', 'perplexity_api', 'qwen_api', 'qwen_cn', 'kimi_api', 'kimi_cn', 'glm_api', 'glm_cn', 'minimax_api', 'minimax_cn', 'doubao_api', 'siliconflow_api') else 3,
-                     headers=extra_hdrs, data=extra_data))
+    CATALOG.append(P(s, l, 'api_http', u, 'http', 'availability', 2, headers=extra_hdrs, data=extra_data))
 
 for s, l, u, n in [
  ('disney', 'Disney+', 'https://www.disneyplus.com/', 2), ('netflix', 'Netflix', 'https://www.netflix.com/', 2),
  ('spotify', 'Spotify', 'https://open.spotify.com/', 2), ('spotify_signup', 'Spotify Signup', 'https://www.spotify.com/signup', 2),
  ('reddit_guest', 'Reddit Guest', 'https://www.reddit.com/', 2), ('hulu', 'Hulu', 'https://www.hulu.com/', 3),
  ('max', 'HBO Max', 'https://www.max.com/', 3), ('amazon', 'Amazon', 'https://www.amazon.com/', 3),
- ('grok', 'Grok', 'https://grok.com/', 3), ('qwen', 'Qwen', 'https://chat.qwen.ai/', 3),
- ('perplexity', 'Perplexity', 'https://www.perplexity.ai/', 3), ('deepseek', 'DeepSeek', 'https://chat.deepseek.com/', 3),
- ('mistral', 'Le Chat', 'https://chat.mistral.ai/', 3), ('copilot', 'Copilot', 'https://copilot.microsoft.com/', 3),
+ ('grok', 'Grok', 'https://grok.com/', 2), ('qwen', 'Qwen', 'https://chat.qwen.ai/', 2),
+ ('perplexity', 'Perplexity', 'https://www.perplexity.ai/', 2), ('deepseek', 'DeepSeek', 'https://chat.deepseek.com/', 2),
+ ('mistral', 'Le Chat', 'https://chat.mistral.ai/', 2), ('copilot', 'Copilot', 'https://copilot.microsoft.com/', 2),
+ ('cursor', 'Cursor', 'https://cursor.com/', 2), ('windsurf', 'Windsurf', 'https://windsurf.com/', 2),
+ ('midjourney', 'Midjourney', 'https://www.midjourney.com/', 2), ('elevenlabs', 'ElevenLabs', 'https://elevenlabs.io/', 2),
+ ('suno', 'Suno', 'https://suno.com/', 2), ('runway', 'Runway', 'https://runwayml.com/', 2),
+ ('manus', 'Manus', 'https://manus.im/', 2), ('v0', 'v0', 'https://v0.dev/', 2),
+ ('lovable', 'Lovable', 'https://lovable.dev/', 2), ('character_ai', 'Character.AI', 'https://character.ai/', 2),
  ('dazn', 'DAZN', 'https://www.dazn.com/', 3), ('paramount', 'Paramount+', 'https://www.paramountplus.com/', 3),
  ('bbc', 'BBC iPlayer', 'https://www.bbc.co.uk/iplayer', 3), ('itvx', 'ITVX', 'https://www.itv.com/', 3),
  ('peacock', 'Peacock', 'https://www.peacocktv.com/', 3), ('crunchyroll', 'Crunchyroll', 'https://www.crunchyroll.com/', 3),
@@ -1975,13 +2012,13 @@ for s, l, u, n in [
  ('niconico', 'Niconico', 'https://www.nicovideo.jp/', 3), ('viu', 'Viu', 'https://www.viu.com/', 3),
  ('hotstar', 'JioHotstar', 'https://www.hotstar.com/', 3), ('sonyliv', 'SonyLIV', 'https://www.sonyliv.com/', 3),
  ('ivi', 'Ivi', 'https://www.ivi.ru/', 3), ('kinopoisk', 'Kinopoisk', 'https://www.kinopoisk.ru/', 3),
- ('vk', 'VK Video', 'https://vkvideo.ru/', 3), ('rutube', 'Rutube', 'https://rutube.ru/', 3),
+ ('vk', 'VK', 'https://m.vk.com/', 3), ('rutube', 'Rutube', 'https://rutube.ru/', 3),
  ('pandora', 'Pandora', 'https://www.pandora.com/', 3), ('tidal', 'Tidal', 'https://tidal.com/', 3),
  ('soundcloud', 'SoundCloud', 'https://soundcloud.com/', 3), ('bandcamp', 'Bandcamp', 'https://bandcamp.com/', 3),
  ('espn', 'ESPN', 'https://www.espn.com/', 3), ('nba', 'NBA', 'https://www.nba.com/', 3),
  ('f1', 'F1 TV', 'https://f1tv.formula1.com/', 3), ('fubo', 'Fubo', 'https://www.fubo.tv/', 3),
  ('crave', 'Crave', 'https://www.crave.ca/', 3), ('stan', 'Stan', 'https://www.stan.com.au/', 3),
- ('tvnz', 'TVNZ', 'https://www.tvnz.co.nz/', 3), ('showmax', 'Showmax', 'https://www.showmax.com/', 3),
+ ('tvnz', 'TVNZ', 'https://www.tvnz.co.nz/', 3),
  ('wavve', 'Wavve', 'https://www.wavve.com/', 3), ('tving', 'TVING', 'https://www.tving.com/', 3),
  ('coupang', 'Coupang Play', 'https://www.coupangplay.com/', 3), ('mytv', 'myTV SUPER', 'https://www.mytvsuper.com/', 3),
  ('now', 'NOW', 'https://www.nowtv.com/', 3), ('sky', 'Sky', 'https://www.sky.com/', 3),
@@ -2001,11 +2038,9 @@ CATALOG += [
  P('sling', 'Sling TV', 'geo', 'https://p-geo.movetv.com/geo', 'json', n=3, path='country'),
  P('iqiyi', 'iQIYI', 'client_header', 'https://www.iq.com/', 'header', n=3, path=r'(?im)^x-custom-client-ip:[^\r\n]*:([A-Z]{2})\s*$'),
  P('catchplay', 'Catchplay+', 'geo', 'https://sunapi.catchplay.com/geo', 'field', n=3, path='isoCode'),
- P('hboasia', 'HBO GO Asia', 'geog', 'https://api2.hbogoasia.com/v1/geog', 'field', n=3, path='country'),
  P('francetv', 'France TV', 'edge_geo', 'https://geo-info.ftven.fr/ws/edgescape.json', 'json', n=3, path='reponse.geo_info.country_code'),
  P('tvb', 'TVBAnywhere', 'geoip', 'https://uapisfm.tvbanywhere.com.sg/geoip/check/platform/android', 'json', n=3, path='country'),
  P('sbs', 'SBS on Demand', 'network', 'https://www.sbs.com.au/api/v3/network', 'field', n=3, path='country_code'),
- P('crackle', 'Crackle', 'region_header', 'https://prod-api.crackle.com/appconfig', 'header', n=3, path=r'(?im)^x-crackle-region:\s*([A-Z]{2})\s*$'),
  P('nhk', 'NHK+', 'geoip', 'https://location-plus.nhk.jp/geoip/area.json', 'field', n=3, path='country_code'),
  P('bilibili', 'Bilibili', 'zone', 'https://api.bilibili.com/x/web-interface/zone', 'bilibili', n=2),
  P('fubo', 'Fubo', 'location', 'https://api.fubo.tv/v3/location', 'field', n=3, path='country_code2', headers=('Origin: https://www.fubo.tv', 'Referer: https://www.fubo.tv/')),
@@ -2022,13 +2057,17 @@ CATALOG += [
  P('sonyliv', 'SonyLIV', 'user_location', 'https://apiv2.sonyliv.com/AGL/1.4/A/ENG/WEB/ALL/USER/ULD', 'field', n=3, path='country_code'),
  P('youtube_music', 'YouTube Music', 'page_region', 'https://music.youtube.com/', 'regex', path=r'"INNERTUBE_CONTEXT_GL"\s*:\s*"([A-Z]{2})"'),
  P('youtube_premium', 'YouTube Premium', 'page_region', 'https://www.youtube.com/premium', 'regex', path=r'"INNERTUBE_CONTEXT_GL"\s*:\s*"([A-Z]{2})"'),
- P('sora', 'Sora', 'web', 'https://sora.com/', 'http', 'availability', 2),
+ P('sora', 'Sora', 'web', 'https://sora.chatgpt.com/', 'http', 'availability', 2),
  P('chatgpt', 'ChatGPT', 'edge_client_location', 'https://chatgpt.com/cdn-cgi/trace', 'regex', 'service_edge_geo', 1, path=r'(?m)^loc=([A-Z]{2})$'),
  P('claude', 'Claude', 'edge_client_location', 'https://claude.ai/cdn-cgi/trace', 'regex', 'service_edge_geo', 1, path=r'(?m)^loc=([A-Z]{2})$'),
- P('sora', 'Sora', 'edge_client_location', 'https://sora.com/cdn-cgi/trace', 'regex', 'service_edge_geo', 2, path=r'(?m)^loc=([A-Z]{2})$'),
+ P('sora', 'Sora', 'edge_client_location', 'https://sora.chatgpt.com/cdn-cgi/trace', 'regex', 'service_edge_geo', 2, path=r'(?m)^loc=([A-Z]{2})$'),
  P('chatgpt', 'ChatGPT', 'compliance', 'https://api.openai.com/compliance/cookie_requirements', 'http', 'availability', 2),
  P('grok', 'Grok', 'web_region', 'https://grok.com/', 'response_region', n=2),
  P('claude', 'Claude', 'bootstrap_country', 'https://claude.ai/api/bootstrap', 'response_region', n=2, headers=('Anthropic-Client-Platform: android', 'User-Agent: Claude com.anthropic.claude/1.261023.20 (Android 30) Claude/1.261023.20')),
+ P('copilot', 'Copilot', 'user_region', 'https://copilot.microsoft.com/c/api/user', 'json', 'service_region', 2, path='regionCode'),
+ P('cursor', 'Cursor', 'country_cookie', 'https://cursor.com/', 'cookie', 'service_region', 2, path=r'(?im)^set-cookie:[^\r\n]*?\blogoCountry=([A-Z]{2})(?:[;,\s]|$)'),
+ P('elevenlabs', 'ElevenLabs', 'country_cookie', 'https://elevenlabs.io/', 'cookie', 'service_region', 2, path=r'(?im)^set-cookie:[^\r\n]*?\bgeo_country=([A-Z]{2})(?:[;,\s]|$)'),
+ P('midjourney', 'Midjourney', 'initial_geo', 'https://www.midjourney.com/', 'regex', 'service_region', 2, path=r'"initialGeo"\s*:\s*\{\s*"country"\s*:\s*"([A-Z]{2})"'),
 ]
 
 # Geographic breadth from the regional references; country parsing is attempted
@@ -2073,10 +2112,10 @@ for s, l, u in [
  ('google_shopping', 'Google Shopping', 'https://shopping.google.com/'), ('google_translate', 'Google Translate', 'https://translate.google.com/'),
  ('huggingface', 'Hugging Face', 'https://huggingface.co/'), ('poe', 'Poe', 'https://poe.com/'),
  ('meta_ai', 'Meta AI', 'https://www.meta.ai/'), ('kimi', 'Kimi', 'https://www.kimi.com/'),
- ('qwen_web', 'Qwen Web', 'https://chat.qwen.ai/'), ('glm', 'GLM', 'https://chat.z.ai/'),
- ('minimax', 'MiniMax', 'https://www.minimax.io/'), ('doubao', 'Doubao', 'https://www.doubao.com/'),
+ ('glm', 'GLM', 'https://chat.z.ai/'), ('minimax', 'MiniMax', 'https://www.minimax.io/'),
+ ('doubao', 'Doubao', 'https://www.doubao.com/'),
 ]:
-    lvl = 2 if s in ('instagram', 'google_maps') else 3
+    lvl = 2 if s in ('instagram', 'google_maps', 'huggingface', 'poe', 'meta_ai', 'kimi', 'glm', 'minimax', 'doubao') else 3
     if s == 'facebook':
         hdrs = ('Sec-Fetch-Mode: navigate', 'Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8')
     elif s == 'google_maps':
@@ -2232,6 +2271,23 @@ def extract(p, body, headers, effective=None):
             val = val or at(obj, 'country')
         if p.service == 'claude':
             val = val or at(obj, 'country') or at(obj, 'region.country')
+        if p.service == 'rdap' and not val and isinstance(obj, dict):
+            for ent in (obj.get('entities') or []):
+                vc = ent.get('vcardArray') if isinstance(ent, dict) else None
+                if isinstance(vc, list) and len(vc) > 1 and isinstance(vc[1], list):
+                    for item in vc[1]:
+                        if isinstance(item, list) and len(item) >= 4 and item[0] == 'adr':
+                            lbl = item[1].get('label') if isinstance(item[1], dict) else None
+                            if isinstance(lbl, str):
+                                last_ln = lbl.strip().splitlines()[-1].strip()
+                                if country(last_ln):
+                                    val = last_ln
+                                    break
+                            if isinstance(item[3], list) and len(item[3]) >= 7 and country(item[3][6]):
+                                val = item[3][6]
+                                break
+                if val:
+                    break
         city = at(obj, 'city') or at(obj, 'location.city') or at(obj, 'data.city')
         if isinstance(city, dict):
             city = city.get('name') or at(city, 'names.en')
@@ -2467,9 +2523,14 @@ def classify(p, family, code, body, headers, error=None, ms=None, effective=None
             r['error'] = 'provider_ip_mismatch'
             return r
     lower = body.lower()
+    lower_hdrs = (headers or '').lower()
     if error:
         return r
-    if any(x in lower for x in CHALLENGE) or (effective and urlsplit(effective).path.startswith('/sorry/')):
+    if (
+        any(x in lower for x in CHALLENGE)
+        or (effective and urlsplit(effective).path.startswith('/sorry/'))
+        or ('x-amzn-waf-action:' in lower_hdrs and ('challenge' in lower_hdrs or 'captcha' in lower_hdrs))
+    ):
         if p.parser == 'google_search_access':
             r.update(status='ip_blocked', error='challenge')
         else:
@@ -2592,7 +2653,7 @@ def classify(p, family, code, body, headers, error=None, ms=None, effective=None
             return r
         if any(x in lower for x in BLOCK):
             r.update(status='region_rejected', error='explicit_region_message')
-        elif code == 401 or (code == 403 and p.service.endswith(('_api', '_cn')) and any(x in lower for x in AUTH_REQUIRED_403)):
+        elif code == 401 or (code in (400, 403) and p.service.endswith(('_api', '_cn')) and any(x in lower for x in AUTH_REQUIRED_403 + ('missing required authorization header', 'missing authorization'))):
             r.update(status='auth_required', error='credentials_not_supplied')
         elif code == 403 and (p.service == 'reddit_guest' or p.service.endswith(('_api', '_cn'))):
             r.update(status='ip_blocked', error='http_403_ip_blocked')
@@ -2935,7 +2996,16 @@ def _check_google_maps_geolocation(http, family, bind, proxy, timeout, api_key):
     r['error'] = 'geocode_unavailable'
     return [r]
 
-def run(level, families, bind, proxy, timeout, addresses, emit, progress=lambda done, total: None, fixture=None, bind6='', yt_lang='ru', groups=None, services=None, google_maps_key=''):
+AI_GROUP_SERVICES = frozenset((
+    'chatgpt', 'claude', 'sora', 'gemini', 'aistudio', 'notebooklm', 'grok', 'mistral',
+    'copilot', 'qwen', 'perplexity', 'deepseek', 'cursor', 'windsurf', 'midjourney',
+    'elevenlabs', 'suno', 'runway', 'manus', 'v0', 'lovable', 'character_ai',
+    'huggingface', 'poe', 'meta_ai', 'kimi', 'glm', 'minimax', 'doubao',
+))
+
+def run(level, families, bind, proxy, timeout, addresses, emit, progress=None, fixture=None, bind6='', yt_lang='ru', groups=None, services=None, google_maps_key=''):
+    if progress is None:
+        progress = lambda done, total: None
     selected = [(p, f) for p in CATALOG if p.level <= level for f in families]
     if groups or services:
         gset = set(groups or ())
@@ -2953,7 +3023,7 @@ def run(level, families, bind, proxy, timeout, addresses, emit, progress=lambda 
                 return True
             if 'geoip' in gset and p.kind in ('geoip', 'registry'):
                 return True
-            if 'ai' in gset and (p.service in ('chatgpt', 'claude', 'sora', 'gemini', 'aistudio', 'notebooklm', 'grok', 'mistral', 'copilot', 'qwen', 'perplexity', 'deepseek') or p.service.endswith(('_api', '_cn'))):
+            if 'ai' in gset and (p.service in AI_GROUP_SERVICES or p.service.endswith(('_api', '_cn'))):
                 return True
             if 'availability' in gset and p.kind == 'availability':
                 return True
@@ -3533,20 +3603,25 @@ GOOGLE_SERVICES = {
 AI_WEB_ORDER = [
     ("chatgpt", "ChatGPT"), ("claude", "Claude"), ("sora", "Sora"),
     ("grok", "Grok"), ("copilot", "Copilot"), ("perplexity", "Perplexity"),
-    ("deepseek", "DeepSeek"), ("mistral", "Le Chat"), ("qwen", "Qwen"),
-    ("qwen_web", "Qwen Web"), ("huggingface", "Hugging Face"), ("poe", "Poe"),
-    ("meta_ai", "Meta AI"), ("kimi", "Kimi"), ("glm", "GLM"),
+    ("deepseek", "DeepSeek"), ("mistral", "Le Chat"), ("cursor", "Cursor"),
+    ("windsurf", "Windsurf"), ("midjourney", "Midjourney"), ("elevenlabs", "ElevenLabs"),
+    ("suno", "Suno"), ("runway", "Runway"), ("manus", "Manus"),
+    ("v0", "v0"), ("lovable", "Lovable"), ("character_ai", "Character.AI"),
+    ("huggingface", "Hugging Face"), ("poe", "Poe"), ("meta_ai", "Meta AI"),
+    ("qwen", "Qwen"), ("kimi", "Kimi"), ("glm", "GLM"),
     ("minimax", "MiniMax"), ("doubao", "Doubao"),
 ]
 AI_API_ORDER = [
-    ("openai_api", "OpenAI API"), ("anthropic_api", "Anthropic API"),
-    ("grok_api", "Grok API"), ("deepseek_api", "DeepSeek API"),
-    ("mistral_api", "Mistral API"), ("perplexity_api", "Perplexity API"),
-    ("qwen_api", "Qwen API"), ("qwen_cn", "Qwen CN API"),
-    ("kimi_api", "Kimi API"), ("kimi_cn", "Kimi CN API"),
-    ("glm_api", "GLM API"), ("glm_cn", "GLM CN API"),
-    ("minimax_api", "MiniMax API"), ("minimax_cn", "MiniMax CN API"),
-    ("doubao_api", "Doubao API"), ("siliconflow_api", "SiliconFlow API"),
+    ("openai_api", "OpenAI"), ("anthropic_api", "Anthropic"), ("grok_api", "Grok"),
+    ("openrouter_api", "OpenRouter"), ("groq_api", "Groq"), ("together_api", "Together"),
+    ("fireworks_api", "Fireworks"), ("cohere_api", "Cohere"), ("cerebras_api", "Cerebras"),
+    ("replicate_api", "Replicate"), ("deepseek_api", "DeepSeek"), ("mistral_api", "Mistral"),
+    ("perplexity_api", "Perplexity"), ("hf_api", "Hugging Face"), ("elevenlabs_api", "ElevenLabs"),
+    ("nvidia_api", "NVIDIA NIM"), ("sambanova_api", "SambaNova"), ("github_copilot_api", "GitHub Copilot"),
+    ("cursor_api", "Cursor"), ("qwen_api", "Qwen"), ("qwen_cn", "Qwen CN"),
+    ("kimi_api", "Kimi"), ("kimi_cn", "Kimi CN"), ("glm_api", "GLM"),
+    ("glm_cn", "GLM CN"), ("minimax_api", "MiniMax"), ("minimax_cn", "MiniMax CN"),
+    ("doubao_api", "Doubao"), ("siliconflow_api", "SiliconFlow"),
 ]
 AI_ALL_SET = {s for s, _ in AI_WEB_ORDER + AI_API_ORDER}
 
@@ -3734,20 +3809,20 @@ def _avail_tag(avail_rows, lang):
         return paint("✓", "1;32"), "ok", ""
     if "auth_required" in states:
         c_str = f" {codes[0]}" if codes else ""
-        return paint("✓ " + t("ключ", "auth") + c_str, "1;32"), "ok", ""
+        return paint("✓" + c_str, "1;32"), "ok", ""
     if "http_reachable" in states:
         c_str = str(codes[0]) if codes else "200"
-        return paint(f"✓ HTTP {c_str}", "32"), "ok", ""
+        return paint(f"✓ {c_str}", "32"), "ok", ""
     if "challenge" in errs:
-        return paint("⚡ " + t("защита", "challenge"), "1;33"), "challenge", t("антибот / капча", "challenge / captcha")
+        return paint("⚡ WAF", "1;33"), "challenge", t("антибот / капча", "challenge / captcha")
     if any(r.get("no_ipv6") for r in avail_rows):
         return paint("— no v6", "90"), "no_ipv6", t("нет IPv6", "no IPv6")
     if codes:
-        return paint(f"— HTTP {codes[0]}", "33"), "http_err", f"HTTP {codes[0]}"
+        return paint(f"— {codes[0]}", "33"), "http_err", f"HTTP {codes[0]}"
     return paint("—", "90"), "unknown", ""
 
 def _service_cell(rows, verdict_set, flags, lang, show_city=False):
-    """Render combined region + HTTP/HTML availability cell for a service/family."""
+    """Render minimalist combined region + HTTP/API availability cell."""
     if not rows:
         return paint("—", "90"), "unknown", ""
     t = (lambda ru, en: ru if lang == "ru" else en)
@@ -3789,15 +3864,15 @@ def _service_cell(rows, verdict_set, flags, lang, show_city=False):
 
     if shop:
         cc = shop[0]
-        base = paint("○ " + _cc_label(cc, flags), "36") + paint(" [shop]", "90") + suffix
+        base = paint("○ " + _cc_label(cc, flags), "36") + suffix
         if avail_kind in ("region_rejected", "ip_blocked"):
             return f"{base} · {avail_txt}", avail_kind, avail_reason
         return base, "ok" if (not verdict_set or cc in verdict_set) else "diff", "" if (not verdict_set or cc in verdict_set) else t("другая страна (витрина)", "different storefront")
 
     if edge:
         cc = edge[0]
-        base = paint("○ " + _cc_label(cc, flags), "36") + paint(" [edge]", "90") + suffix
-        if avail_txt and avail_kind in ("region_rejected", "ip_blocked", "ok"):
+        base = paint("○ " + _cc_label(cc, flags), "36") + suffix
+        if avail_txt and avail_kind in ("region_rejected", "ip_blocked", "ok", "challenge"):
             return f"{base} · {avail_txt}", avail_kind, avail_reason
         return base, "ok" if (not verdict_set or cc in verdict_set) else "diff", "" if (not verdict_set or cc in verdict_set) else t("другая страна (edge)", "different edge country")
 
@@ -3812,12 +3887,12 @@ def _service_cell(rows, verdict_set, flags, lang, show_city=False):
     if "js_required" in errs:
         return paint("— JS", "90"), "unknown", ""
     if "challenge" in errs:
-        return paint("⚡ " + t("защита", "challenge"), "1;33"), "challenge", t("антибот / капча", "challenge / captcha")
+        return paint("⚡ WAF", "1;33"), "challenge", t("антибот / капча", "challenge / captcha")
     if any(r.get("no_ipv6") for r in rows):
         return paint("— no v6", "90"), "no_ipv6", t("нет IPv6", "no IPv6")
     codes = sorted({r.get("http_status") for r in rows if r.get("http_status")})
     if codes:
-        return paint(f"— HTTP {codes[0]}", "33"), "http_err", f"HTTP {codes[0]}"
+        return paint(f"— {codes[0]}", "33"), "http_err", f"HTTP {codes[0]}"
     return paint("?", "90"), "unknown", ""
 
 def _method_cell(rows, verdict_set, flags, lang, show_city=False):
@@ -3934,7 +4009,8 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
             return
         total_tracked += 1
         if kind == "ok":
-            if "HTTP" in strip_ansi(cell_txt) or "ключ" in strip_ansi(cell_txt) or "auth" in strip_ansi(cell_txt):
+            plain = strip_ansi(cell_txt).strip()
+            if plain.startswith("✓"):
                 http_ok += 1
             else:
                 regions_ok += 1
@@ -3992,17 +4068,40 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
     ):
         _add_google_row(extra_lbl, lambda f, s=extra_g: by_svc_fam[s].get(f, []))
 
-    # 3. Build AI Web + AI API card
-    ai_rows = []
-    for svc, label in AI_WEB_ORDER + AI_API_ORDER:
+    # 3. Build AI Web/IDE/Creative and AI API cards separately
+    ai_web_rows = []
+    ai_web_ok = 0
+    for svc, label in AI_WEB_ORDER:
         if svc not in by_svc_fam:
             continue
         cells = [label]
+        row_ok = False
         for fam in view_fams:
             cell_txt, kind, reason = _service_cell(by_svc_fam[svc].get(fam, []), verdict_set, flags, lang)
             cells.append(cell_txt)
             _track(label, fam, cell_txt, kind, reason)
-        ai_rows.append(cells)
+            if kind in ("ok", "diff"):
+                row_ok = True
+        if row_ok:
+            ai_web_ok += 1
+        ai_web_rows.append(cells)
+
+    ai_api_rows = []
+    ai_api_ok = 0
+    for svc, label in AI_API_ORDER:
+        if svc not in by_svc_fam:
+            continue
+        cells = [label]
+        row_ok = False
+        for fam in view_fams:
+            cell_txt, kind, reason = _service_cell(by_svc_fam[svc].get(fam, []), verdict_set, flags, lang)
+            cells.append(cell_txt)
+            _track(f"{label} API", fam, cell_txt, kind, reason)
+            if kind in ("ok", "diff"):
+                row_ok = True
+        if row_ok:
+            ai_api_ok += 1
+        ai_api_rows.append(cells)
 
     # 4. Build Core Platforms + ALL remaining services dynamically (zero lost services!)
     core_rows = []
@@ -4101,7 +4200,7 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
     # Header & Egress Routes Accent Block (┃)
     hdr_lines = []
     if ipregion_mode:
-        hdr_lines.append(paint("VPS Audit · IPRegion", "1;36") + paint("  v1.0.1", "90"))
+        hdr_lines.append(paint("VPS Audit · IPRegion", "1;36") + paint("  v1.1.0", "90"))
         hdr_lines.append("")
     multi_exit = False
     for fam in view_fams:
@@ -4167,12 +4266,23 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
         ))
         output.append("")
 
-    # Card 2: AI Web & API
-    if ai_rows:
+    # Card 2A: AI Web, IDE & Creative
+    if ai_web_rows:
         output.extend(render_card(
-            "◈ " + t("ИСКУССТВЕННЫЙ ИНТЕЛЛЕКТ — WEB И API", "AI SERVICES — WEB & API"),
-            _format_table(svc_headers, ai_rows, inner, allow_two_col=True),
+            "◈ " + t("AI · WEB, IDE И КРЕАТИВ", "AI · WEB, IDE & CREATIVE"),
+            _format_table(svc_headers, ai_web_rows, inner, allow_two_col=True),
             width=width,
+            summary=paint(f"{ai_web_ok}/{len(ai_web_rows)}", "90"),
+        ))
+        output.append("")
+
+    # Card 2B: AI API Providers
+    if ai_api_rows:
+        output.extend(render_card(
+            "◈ " + t("AI · API ПРОВАЙДЕРЫ", "AI · API PROVIDERS"),
+            _format_table(svc_headers, ai_api_rows, inner, allow_two_col=True),
+            width=width,
+            summary=paint(f"{ai_api_ok}/{len(ai_api_rows)}", "90"),
         ))
         output.append("")
 
@@ -4316,10 +4426,10 @@ def render_dashboard(records, width=80, color=False, lang="ru", verbose=False, e
     legend = sep.join([
         paint("✓", "1;32") + " " + paint(t("доступно/регион", "available/region"), "90"),
         paint("○", "36") + " " + paint(t("edge/витрина", "edge/storefront"), "90"),
-        paint("✕", "1;31") + " " + paint(t("блок региона", "region blocked"), "90"),
+        paint("✕", "1;31") + " " + paint(t("регион", "region blocked"), "90"),
         paint("⊘", "1;31") + " " + paint(t("блок IP", "IP blocked"), "90"),
-        paint("⚡", "1;33") + " " + paint(t("защита", "challenge"), "90"),
-        paint("?", "90") + " " + paint(t("неизвестно", "unknown"), "90"),
+        paint("⚡", "1;33") + " " + paint("WAF", "90"),
+        paint("?", "90") + " " + paint(t("нет данных", "unknown"), "90"),
     ])
     output.extend(ansi_fit_lines([legend], width))
     return output

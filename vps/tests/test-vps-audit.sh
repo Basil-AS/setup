@@ -229,11 +229,14 @@ grep -q 'youtube_premium' "$tmp/list-services.txt"
 PATH="$tmp:$PATH" LC_ALL=C COLUMNS=90 bash vps/vps-audit.sh --ipregion --ipv4 --mask-ip --group=platforms,ai --no-color > "$tmp/ipregion.txt"
 grep -q 'VPS Audit · IPRegion' "$tmp/ipregion.txt"
 grep -q 'GOOGLE, GEMINI И YOUTUBE' "$tmp/ipregion.txt"
-grep -q 'ИСКУССТВЕННЫЙ ИНТЕЛЛЕКТ' "$tmp/ipregion.txt"
+grep -q 'AI · WEB, IDE И КРЕАТИВ' "$tmp/ipregion.txt"
+grep -q 'AI · API ПРОВАЙДЕРЫ' "$tmp/ipregion.txt"
 ! grep -q 'СИСТЕМА, ЖЕЛЕЗО И ВИРТУАЛИЗАЦИЯ' "$tmp/ipregion.txt"
+PATH="$tmp:$PATH" LC_ALL=C COLUMNS=90 bash vps/vps-audit.sh --ai --ipv4 --no-flags --no-color > "$tmp/ai-only.txt"
+grep -q 'AI · API ПРОВАЙДЕРЫ' "$tmp/ai-only.txt"
 PATH="$tmp:$PATH" LC_ALL=C COLUMNS=90 bash vps/vps-audit.sh --ipregion --ipv4 --no-flags --no-color > "$tmp/ipregion-noflags.txt"
 grep -q 'VPS Audit · IPRegion' "$tmp/ipregion-noflags.txt"
-echo 'PASS: --list-services, --ipregion, --mask-ip, default flags, --no-flags, --group'
+echo 'PASS: --list-services, --ipregion, --ai, --mask-ip, default flags, --no-flags, --group'
 COLUMNS=36 python3 vps/compare.py --lang=ru --no-color "$tmp/server-a.json" "$tmp/server-b.json" > "$tmp/compare-narrow.txt"
 COLUMNS=92 python3 vps/compare.py --lang=ru --color=always "$tmp/server-a.json" "$tmp/server-b.json" > "$tmp/compare-wide.txt"
 python3 - "$tmp" <<'PYTEST'
