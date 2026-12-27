@@ -7,18 +7,21 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Тег релиза (например, v1.0.0)'
+        description: 'Тег релиза (например, v1.2.0)'
         required: true
         type: string
 
-permissions:
-  contents: write
+permissions: {}
 
 jobs:
   build-and-release:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Verify syntax, ShellCheck, embeds, and tests
         run: |
           bash -n iperf-mts.sh
@@ -74,18 +77,18 @@ jobs:
           PYSBOM
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
           generate_release_notes: true
           body: |
             ## Релиз ${{ github.ref_name }}
 
-            Автономные однофайловые скрипты диагностики Linux VPS и сети.
+            Автономные однофайловые скрипты диагностики Linux VPS, всех AI-сервисов и скорости сети с единым каталогом отчётов `./bench`.
 
             ### Состав артефактов
-            - `vps-audit.sh` — комплексная диагностика VPS, VPN, GeoIP, репутации и регионов сервисов (включая быстрый режим `--ipregion`)
-            - `iperf-mts.sh` — тест пропускной способности и задержек до региональных узлов МТС (IPv4/IPv6, TCP/UDP)
-            - `vps-compare.py` — сравнение JSON-отчётов VPS Audit без искусственного общего рейтинга
+            - `vps-audit.sh` — комплексная диагностика VPS, VPN, GeoIP, репутации, 55+ AI и регионов сервисов (`--ipregion`, `--ai`, автосохранение в `./bench`, `--share`)
+            - `iperf-mts.sh` — тест пропускной способности и задержек до региональных узлов МТС (IPv4/IPv6, TCP/UDP, автосохранение в `./bench`, `--share`)
+            - `vps-compare.py` — сравнение JSON-отчётов VPS Audit и MTS iPerf (автосканирование `bench/`, `--markdown`)
             - `SHA256SUMS.txt` — контрольные суммы SHA-256 всех артефактов
             - `sbom.spdx.json` — спецификация состава (SPDX 2.3)
 

@@ -6,51 +6,79 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Platforms](https://img.shields.io/badge/Platforms-Linux%20%7C%20macOS%20%7C%20Windows%20(Python)-informational)](#быстрая-установка-зависимостей)
 
-Автономные однофайловые инструменты диагностики Linux VPS, качества IP-адресов, регионов сервисов и пропускной способности сети. Не устанавливают пакеты автоматически и не изменяют системную конфигурацию.
-
-## Возможности
-
-| Инструмент | Версия | Назначение | Ключевые функции |
-|---|---|---|---|
-| **[VPS Audit](vps/README.md)** (`vps/vps-audit.sh`) | `1.1.0` | Комплексная диагностика VPS, VPN, AI и регионов сервисов | Система, CPU/AES/ChaCha, `fio`, ядро VPN, IPv4/IPv6, **быстрые режимы `--ipregion` и `--ai` (55+ AI Web/IDE/API)**, минималистичный карточный UI 2026 (`╭─ ◈ ... ─╮`), 15 баз GeoIP + MaxMind, CDN PoP, репутация IP, `--flags`, `--mask-ip`, JSON-экспорт |
-| **[MTS iPerf](docs/iperf-mts.md)** (`iperf-mts.sh`) | `2.7.0` | Тест скорости и качества канала до 15 узлов МТС | TCP/UDP, дуплекс и раздельные направления, IPv4/IPv6, автовыбор маршрута, повтор при `BUSY`, ICMP RTT/потери, JSON/CSV |
-| **[VPS Compare](vps/README.md#сравнение-отчётов)** (`vps/compare.py`) | `1.0.0` | Сравнение JSON-отчётов VPS Audit | Построчное сравнение CPU, криптографии, диска 4K и IPv4/IPv6 download/upload без искусственного общего балла |
+Автономные однофайловые инструменты диагностики Linux VPS, всех AI-сервисов, регионов платформ и скорости сети. Не устанавливают пакеты автоматически, не меняют системную конфигурацию и по умолчанию складывают отчёты в единую папку `./bench`.
 
 ## Быстрый запуск
 
-### VPS Audit — полный мастер, IPRegion или AI Audit
-
-Интерактивный мастер (читает ответы через `/dev/tty`, работает из `curl | bash`):
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/vps/vps-audit.sh | bash
-```
-
-Быстрая проверка всех 55+ AI (Web, IDE, Creative и API) + Gemini и GeoIP (`--ai`), либо полный дашборд регионов (`--ipregion`):
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/vps/vps-audit.sh | bash -s -- --ai --mask-ip
-curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/vps/vps-audit.sh | bash -s -- --ipregion --mask-ip
-```
-
-### MTS iPerf — тест скорости до узлов МТС
+### MTS iPerf3 — тест скорости до 15 узлов МТС
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/iperf-mts.sh | bash
 ```
 
-Быстрый неинтерактивный тест Москвы:
+### VPS Audit — диагностика VPS, IPRegion и всех 55+ AI
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/iperf-mts.sh | bash -s -- --quick --server msk
+curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/vps/vps-audit.sh | bash
 ```
 
-> **Рекомендация по безопасности:** вместо `curl | bash` скачайте релизный артефакт из [GitHub Releases](https://github.com/Basil-AS/setup/releases), проверьте контрольную сумму `sha256sum -c SHA256SUMS.txt` и запустите локально.
+### Быстрые пресеты без меню
+
+```bash
+# Мгновенный аудит всех 55+ AI (Web, IDE, Creative, API) + Gemini и GeoIP (IP скрыт)
+curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/vps/vps-audit.sh | bash -s -- --ai --mask-ip --share
+
+# Полный дашборд геолокации платформ, AI, GeoIP и CDN (IP скрыт)
+curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/vps/vps-audit.sh | bash -s -- --ipregion --mask-ip
+
+# Быстрый замер MTS iPerf3 до Москвы с готовой Markdown-карточкой
+curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/iperf-mts.sh | bash -s -- --quick --server msk --share
+```
+
+> **Проверка целостности:** для офлайн- или продакшн-запуска скачайте артефакты из [GitHub Releases](https://github.com/Basil-AS/setup/releases) и сверьте `sha256sum -c SHA256SUMS.txt`.
+
+## Результаты (`./bench`), шаринг и сравнение
+
+Оба скрипта по умолчанию сохраняют результаты в одну папку `./bench` с датой и параметрами запуска (отключить сохранение можно флагом `--no-save`, сменить папку — `--out DIR`):
+
+```text
+bench/
+├── vps-audit-20261227-120000-ai-dual-masked.json          # полный JSON-отчёт VPS Audit
+├── vps-audit-20261227-120000-ai-dual-masked.md            # компактный Markdown (поделиться)
+└── iperf-mts-20261227-120500-msk-standard-ipv4-p4-10s/    # папка замера MTS iPerf3
+    ├── summary.json                                       # структурированный JSON
+    ├── summary.csv                                        # таблица CSV
+    └── share.md                                           # компактный Markdown (поделиться)
+```
+
+Удобные команды после замера:
+
+```bash
+# Вывести готовый Markdown-отчёт для копирования в Telegram / GitHub / форум
+cat bench/vps-audit-*.md
+cat bench/iperf-mts-*/share.md
+
+# Сравнить все VPS Audit отчёты из ./bench (в терминале или как Markdown-таблицу)
+python3 vps/compare.py bench/
+python3 vps/compare.py bench/ --markdown
+
+# Сравнить замеры MTS iPerf3 из ./bench
+python3 vps/compare.py bench/ --type iperf
+python3 vps/compare.py bench/ --type iperf --markdown
+```
+
+## Возможности
+
+| Инструмент | Версия | Назначение | Ключевые функции |
+|---|---|---|---|
+| **[VPS Audit](vps/README.md)** (`vps/vps-audit.sh`) | `1.2.0` | Комплексная диагностика VPS, VPN, AI и регионов сервисов | Интерактивный мастер (стрелки, цифры, `b` назад, `q` выход), система/CPU/AES/ChaCha/`fio`/VPN, **быстрые режимы `--ipregion` и `--ai` (55+ AI Web/IDE/API)**, 15 баз GeoIP + MaxMind, CDN PoP, репутация IP, `--flags`, `--mask-ip`, автосохранение JSON + Markdown в `./bench`, `--share` |
+| **[MTS iPerf3](docs/iperf-mts.md)** (`iperf-mts.sh`) | `2.8.0` | Тест скорости и качества канала до 15 узлов МТС | Интерактивный мастер в едином стиле 2026, TCP/UDP, дуплекс и раздельные направления, IPv4/IPv6, автовыбор маршрута, повтор при `BUSY`, ICMP RTT/потери, автосохранение JSON/CSV/Markdown в `./bench`, `--share` |
+| **[VPS Compare](vps/README.md#сравнение-отчётов)** (`vps/compare.py`) | `1.2.0` | Сравнение отчётов VPS Audit и MTS iPerf3 | Автосканирование папки `bench/`, построчное сравнение CPU/крипто/диска/скорости/регионов или TCP/UDP/RTT из `iperf-mts`, экспорт `--markdown` и `--json` без искусственного общего балла |
 
 ## Пример вывода (`--ipregion --mask-ip`)
 
 ```text
-┃  VPS Audit · IPRegion  v1.1.0
+┃  VPS Audit · IPRegion  v1.2.0
 ┃
 ┃  IPv4  203.0.*.*  AS64496 Example Hosting  реестр 🇩🇪 DE
 ┃    выход: Cloudflare · IPinfo · ifconfig.co · ipify
@@ -69,12 +97,11 @@ curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/iperf-mts.sh | 
 │ Gemini HTML (Alpha-3) 🇩🇪 DE (DEU)          YouTube No Ads (RU)   ✓                 │
 ╰────────────────────────────────────────────────────────────────────────────────────╯
 
-╭─ ◈ БАЗЫ GEOIP И СЕТЕВЫЕ РЕЕСТРЫ · 🇩🇪 DE 15/15 · Berlin ────────────────────────────╮
-│ ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━ │
-│ ✓ Все базы GeoIP согласны                                                          │
-│ Реестры сетей:                                                                     │
-│ RIPEstat         🇩🇪 DE                                                             │
-│ RDAP             🇩🇪 DE                                                             │
+╭─ ◈ СОХРАНЕНО В BENCH · ПОДЕЛИТЬСЯ И СРАВНИТЬ ──────────────────────────────────────╮
+│ JSON-отчёт           bench/vps-audit-20261227-120000-ipregion-ipv4-masked.json     │
+│ Markdown (шаринг)    bench/vps-audit-20261227-120000-ipregion-ipv4-masked.md       │
+│ Скопировать          cat bench/vps-audit-20261227-120000-ipregion-ipv4-masked.md   │
+│ Сравнить отчёты      python3 vps/compare.py bench/                                 │
 ╰────────────────────────────────────────────────────────────────────────────────────╯
 ```
 
@@ -95,15 +122,16 @@ curl -fsSL https://raw.githubusercontent.com/Basil-AS/setup/main/iperf-mts.sh | 
 | Проблема | Причина и решение |
 |---|---|
 | `Python 3 is not installed` | Установите `python3` (см. таблицу выше). Внешние pip-пакеты не требуются — используется только стандартная библиотека Python 3. |
-| Интерактивное меню не открывается при `curl \| bash` | Запускайте в интерактивном SSH/TTY-сеансе (для `ssh` с командой добавьте `-t`). Для автоматизации без TTY используйте `--quick`, `--ipregion` или `--non-interactive`. |
-| Некорректное отображение рамок или флагов (`--emoji`) | Убедитесь, что локаль терминала использует UTF-8 (`LC_ALL=C.UTF-8`), а шрифт терминала поддерживает символы Unicode Box Drawing и emoji. Без `--emoji` используются чистые ASCII/ISO-коды. |
-| В `vps-audit.sh` часть сервисов показывает `?` или `защита` | Сервис вернул антибот-страницу, таймаут или не содержит собственного маркера региона; инструмент не подставляет GeoIP вместо ответа сервиса. Подробности доступны с `--verbose` и `--json`. |
-| В `iperf-mts.sh` узел отвечает `BUSY` | Публичный узел МТС занят другим клиентом; скрипт автоматически переставляет задачу в конец очереди и повторяет попытку (настраивается `--retries` и `--retry-delay`). |
+| Интерактивное меню не открывается при `curl \| bash` | Запускайте в интерактивном SSH/TTY-сеансе (для `ssh` с командой добавьте `-t`). Для автоматизации без TTY используйте `--quick`, `--ipregion`, `--ai` или `--non-interactive`. |
+| Не нужно сохранять файлы в `./bench` | Передайте `--no-save` (или переключите пункт «Сохранять в `./bench`» на финальном экране мастера). |
+| Некорректное отображение рамок или флагов | Убедитесь, что локаль терминала использует UTF-8 (`LC_ALL=C.UTF-8`). Для чистого ASCII/ISO-вывода передайте `--no-flags`. |
+| В `vps-audit.sh` часть сервисов показывает `?` или `⚡ WAF` | Сервис вернул антибот-страницу, таймаут или не содержит собственного маркера региона; инструмент не подставляет GeoIP вместо ответа сервиса. Подробности доступны в JSON-отчёте и с `--verbose`. |
+| В `iperf-mts.sh` узел отвечает `BUSY` | Публичный узел МТС занят другим клиентом; скрипт автоматически переставляет задачу в конец очереди и повторяет попытку (`--retries`, `--retry-delay`). |
 
 ## Документация и политика
 
 - [Документация VPS Audit](vps/README.md)
-- [Документация MTS iPerf](docs/iperf-mts.md)
+- [Документация MTS iPerf3](docs/iperf-mts.md)
 - [Контракт терминального UI](docs/terminal-ui.md)
 - [Обзор референсов и методика проверок](docs/reference-review.md)
 - [Журнал изменений](CHANGELOG.md)

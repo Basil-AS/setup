@@ -10,11 +10,18 @@ on:
       - 'vps/**'
       - 'common/**'
       - '.github/workflows/vps-audit.yml'
+
+permissions: {}
+
 jobs:
   audit:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Shell syntax & ShellCheck
         run: |
           bash -n vps/vps-audit.sh

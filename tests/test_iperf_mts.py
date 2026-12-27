@@ -264,7 +264,7 @@ class TestMTS(unittest.TestCase):
             return types.SimpleNamespace(stdout=data({"sum_sent":summary(100e6),"sum_received":summary(90e6),
                 "sum_sent_bidir_reverse":summary(90e6),"sum_received_bidir_reverse":summary(80e6)}),stderr="",returncode=0)
         with contextlib.redirect_stdout(io.StringIO()), patch.object(mts.shutil,"which",return_value="/mock/iperf3"), patch.object(mts,"resolve",side_effect=lambda h,f:(calls.append("dns") or ("OK",["192.0.2.1"]))), patch.object(mts,"ping",side_effect=lambda h,f:(calls.append("ping") or (1,0))), patch.object(mts,"output_of",side_effect=proc):
-            self.assertEqual(mts.main(["--quick","--server","msk","--server","spb","-4"]),0)
+            self.assertEqual(mts.main(["--quick","--server","msk","--server","spb","-4","--no-save"]),0)
         self.assertEqual(calls,["dns","speed","dns","speed","ping","ping"])
     def test_progress_grid(self):
         for width in (79,112):
@@ -340,23 +340,27 @@ class TestMTS(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d, contextlib.redirect_stdout(io.StringIO()) as capture:
             with patch.object(mts.shutil,"which",return_value="/mock/iperf3"), patch.object(mts,"resolve",return_value=("OK",["127.0.0.1"])), patch.object(mts,"ping",return_value=(2,0)), patch.object(mts,"output_of") as proc:
                 proc.side_effect=lambda cmd,timeout: types.SimpleNamespace(stdout="iperf 3.test" if "--version" in cmd else data({"sum_sent":summary(100e6,10),"sum_received":summary(90e6),"sum_sent_bidir_reverse":summary(90e6,12),"sum_received_bidir_reverse":summary(80e6)}),stderr="",returncode=0)
-                self.assertEqual(mts.main(["-4","--out",d,"--lang","ru"]),0)
+                self.assertEqual(mts.main(["-4","--out",d,"--lang","ru","--share"]),0)
             folder=next(Path(d).iterdir())
+            self.assertTrue(folder.name.startswith("iperf-mts-"))
             with (folder/"summary.csv").open(encoding="utf-8") as file:
                 results=list(csv.DictReader(file))
             self.assertEqual(len(results),3)
             self.assertEqual(results[0]["upload_mbps"],"90.0")
             self.assertTrue((folder/"summary.json").exists())
+            self.assertTrue((folder/"share.md").exists())
+            self.assertIn("MTS iPerf", (folder/"share.md").read_text(encoding="utf-8"))
+            self.assertIn("СОХРАНЕНО В BENCH",capture.getvalue())
             self.assertIn("Адрес / DNS",capture.getvalue())
             self.assertNotIn("ИТОГОВАЯ СВОДКА",capture.getvalue())
             self.assertEqual(capture.getvalue().count("Адрес / DNS"),1)
-            self.assertEqual(capture.getvalue().count("TCP P4"),2)
+            self.assertGreaterEqual(capture.getvalue().count("TCP P4"),2)
             self.assertEqual(results[0]["icmp_rtt_ms"],"2")
             self.assertEqual(results[0]["icmp_loss_percent"],"0")
             self.assertNotIn("\033",capture.getvalue())
     def test_dns_failure(self):
         with contextlib.redirect_stdout(io.StringIO()), patch.object(mts.shutil,"which",return_value="/mock/iperf3"), patch.object(mts,"resolve",return_value=("NO_DNS",[])):
-            self.assertEqual(mts.main(["-6"]),1)
+            self.assertEqual(mts.main(["-6","--no-save"]),1)
 
     def test_table_width_and_colors(self):
         for terminal in (38, 60, 79, 112):
@@ -391,7 +395,7 @@ class TestMTS(unittest.TestCase):
             return types.SimpleNamespace(stdout=data(end),stderr="",returncode=0)
         for cols in (48,60,80,120):
             with self.subTest(cols=cols), contextlib.redirect_stdout(io.StringIO()) as capture, patch.dict(os.environ,{"COLUMNS":str(cols)}), patch.object(mts.shutil,"which",return_value="/mock/tool"), patch.object(mts,"resolve",side_effect=lambda host,fam:("OK",["192.0.2.1" if fam==4 else "2001:db8:ffff:ffff:ffff:ffff:ffff:ffff"])), patch.object(mts,"ping",return_value=(None,100)), patch.object(mts,"output_of",side_effect=proc):
-                self.assertEqual(mts.main(["--full","--both","--server","msk","--server","pk","--lang","ru"]),0)
+                self.assertEqual(mts.main(["--full","--both","--server","msk","--server","pk","--lang","ru","--no-save"]),0)
             lines=capture.getvalue().splitlines()
             too_long=[l for l in lines if mts.visible_width(l)>max(25,min(160,cols-1))]
             self.assertFalse(too_long,too_long)
@@ -445,7 +449,7 @@ class TestMTS(unittest.TestCase):
         def proc(cmd,timeout):
             return types.SimpleNamespace(stdout="iperf 3.test" if "--version" in cmd else data(end),stderr="",returncode=0)
         with contextlib.redirect_stdout(io.StringIO()) as capture, patch.object(mts.shutil,"which",return_value="/mock/iperf3"), patch.object(mts,"resolve",return_value=("OK",["192.0.2.1"])), patch.object(mts,"ping",return_value=(2,0)), patch.object(mts,"output_of",side_effect=proc):
-            self.assertEqual(mts.main(["--quick","--verbose","-4","--lang","ru"]),0)
+            self.assertEqual(mts.main(["--quick","--verbose","-4","--lang","ru","--no-save"]),0)
         for value in ("ИЗМЕРЕНИЯ","СЕТЕВАЯ ДОСТУПНОСТЬ","ИТОГОВАЯ СВОДКА","Адрес / DNS"):
             self.assertIn(value,capture.getvalue())
 

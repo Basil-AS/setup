@@ -166,6 +166,7 @@ def run_start_execution():
             env.pop("LC_MESSAGES", None)
             env["TERM"] = "xterm-256color"
             env.pop("NO_COLOR", None)
+            os.chdir(td)
             fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 45, 90, 0, 0))
             os.execvpe(
                 "bash",
