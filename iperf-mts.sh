@@ -30,7 +30,7 @@ import unicodedata
 from collections import Counter, defaultdict
 from pathlib import Path
 
-VERSION = "2.7.0"
+VERSION = "2.8.0"
 LANGUAGE = "ru"
 PROFILES = {"quick":"Быстрый", "standard":"Обычный", "full":"Полный", "max":"Максимальный"}
 PROFILE_COLORS = {"quick":"32","standard":"36","full":"35","max":"33"}
@@ -547,7 +547,9 @@ def parse_args(argv):
     p.add_argument("--geo-city-db", metavar="MMDB", help="путь к локальной базе GeoIP City")
     p.add_argument("--geo-asn-db", metavar="MMDB", help="путь к локальной базе GeoIP ASN")
     p.add_argument("--no-live", action="store_true", help="без текущей скорости в терминале")
-    p.add_argument("--out", metavar="КАТАЛОГ", help="сохранить CSV, JSON и журналы в отдельный каталог запуска")
+    p.add_argument("--out", "--bench-dir", dest="out", default="./bench", metavar="КАТАЛОГ", help="каталог для JSON, CSV, Markdown и журналов (по умолчанию ./bench)")
+    p.add_argument("--no-save", action="store_true", help="не сохранять отчёт в ./bench (только экран)")
+    p.add_argument("--share", action="store_true", help="вывести компактный Markdown-отчёт для копирования")
     color_flags=p.add_mutually_exclusive_group()
     color_flags.add_argument("--no-color", action="store_true", help="без ANSI-цветов")
     color_flags.add_argument("--color", choices=("auto","always","never"), default="auto", help="цвета: автоматически / всегда / никогда")
@@ -945,30 +947,37 @@ def interactive_menu(terminal,info=None,client_available=True):
                         value("--retry-delay","Начальная пауза BUSY, с (1–300)",a.retry_delay,1,300)
                 # ICMP and reporting remain independent of profile.
                 report=menu.choose("ДИАГНОСТИКА И ОТЧЁТ",[
-                    ("ICMP после тестов · только экран","Пинг не задерживает начало измерений","36"),
-                    "ICMP + сохранить CSV, JSON и журналы в ./mts-reports",
-                    "Без ICMP · только экран","Без ICMP + сохранить отчёт"],default=state.get("report",1))
+                    ("ICMP после тестов · сохранить в ./bench","JSON, CSV, Markdown (поделиться) и журналы","36"),
+                    ("ICMP после тестов · только экран","Пинг не задерживает начало измерений","39"),
+                    ("Без ICMP · сохранить в ./bench","JSON, CSV, Markdown (поделиться) без пинга","39"),
+                    ("Без ICMP · только экран","Только вывод в терминал","39")],default=state.get("report",1))
                 state["report"]=report
                 if report in (3,4):
                     args.append("--no-ping")
                 if report in (2,4):
-                    args+=["--out","mts-reports"]
+                    args.append("--no-save")
                 state["args"]=args
             elif step==4:
                 a=parse_args(state["args"])
                 servers=select_servers(a)
                 tasks=plan_tasks(servers,a)
-                menu.heading("05 / ГОТОВО К ЗАПУСКУ")
-                short_note(preset_summary(a,servers,tasks),"1;36")
+                card_lines=[paint(preset_summary(a,servers,tasks),"1;36")]
                 if not a.precheck:
                     for label,detail in test_plan_details(a,tasks):
-                        short_note(label+"  ·  "+detail,"39")
-                short_note("ICMP  ·  "+("выключен" if a.no_ping else "после измерений")+"  |  Отчёт  ·  "+(a.out or "только экран"),"90")
+                        card_lines.append(paint(pad(label,12),"90")+detail)
+                save_label=localize("только экран","screen only") if a.no_save else f"{a.out} (json · csv · md)"
+                card_lines.append(paint(pad("ICMP",12),"90")+localize("выключен","off") if a.no_ping else paint(pad("ICMP",12),"90")+localize("после измерений","after tests"))
+                card_lines.append(paint(pad(localize("Сохранение","Save"),12),"90")+paint(save_label,"32" if not a.no_save else "90"))
                 if not a.precheck:
-                    short_note("TCP без ограничения · ↕ дуплекс.","33")
-                    short_note(f"Ориентир трафика: {human_bytes(traffic_estimate(tasks,a))} при 1 Гбит/с в каждом TCP-направлении + заданный UDP. Фактический объём зависит от скорости.","90")
-                    short_note("Без DNS, ICMP и BUSY.","90")
-                confirm=menu.choose("ЗАПУСК",["Начать тестирование","Изменить параметры","Вернуться к географии","Отмена"])
+                    card_lines.append(paint(f"≈ {human_bytes(traffic_estimate(tasks,a))} @ 1 Гбит/с · TCP без ограничения · ↕ дуплекс","33"))
+                print()
+                for card_line in render_card("◈ "+tr("ПАРАМЕТРЫ ЗАПУСКА") if LANGUAGE=="en" else "◈ ПАРАМЕТРЫ ЗАПУСКА",card_lines,WIDTH):
+                    print(card_line,flush=True)
+                confirm=menu.choose("05 / ГОТОВО К ЗАПУСКУ",[
+                    ("Начать тестирование","","32"),
+                    ("Изменить параметры","","39"),
+                    ("Вернуться к географии","","39"),
+                    ("Отмена","","39")])
                 if confirm==1:
                     return a
                 if confirm==2:
@@ -1884,22 +1893,68 @@ def enrich_rows(rows,endpoints):
             if k in e:
                 r[k]=e[k]
 
+def build_share_markdown(rows, endpoints, elapsed, a):
+    now_utc = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    profile_label = tr("Доступность" if a.precheck else PROFILES[a.profile])
+    lines = [f"### MTS iPerf v{VERSION} — `{profile_label}` ({now_utc})", ""]
+    headers = (
+        ["Город", "IP", "Тест", "↑ Мбит/с", "↓ Мбит/с", "RTT, мс", "Статус"]
+        if LANGUAGE == "ru" else
+        ["City", "IP", "Test", "↑ Mbps", "↓ Mbps", "RTT ms", "Status"]
+    )
+    lines.append("| " + " | ".join(headers) + " |")
+    lines.append("| --- | --- | --- | ---: | ---: | ---: | --- |")
+    for r in rows:
+        ok = r.get("status") == "OK"
+        up = number(r.get("upload_mbps"), 1) if ok and r.get("upload_mbps") is not None else "—"
+        down = number(r.get("download_mbps"), 1) if ok and r.get("download_mbps") is not None else "—"
+        rtt_val = r.get("rtt_ms") if r.get("rtt_ms") is not None else r.get("icmp_rtt_ms")
+        rtt = number(rtt_val, 2) if rtt_val is not None else "—"
+        st = tr(ST.get(r.get("status"), r.get("status", "—")))
+        city = tr(r.get("city", "—")).replace("|", "/")
+        lines.append(f"| {city} | IPv{r.get('ip_family', '?')} | {task_label(r)} | {up} | {down} | {rtt} | {st} |")
+    good = sum(1 for r in rows if r.get("status") == "OK")
+    lines.append("")
+    lines.append(f"> {good}/{len(rows)} OK · {duration(elapsed)} · `P{a.parallel}` / `{a.time}s`")
+    lines.append("")
+    return "\n".join(lines)
+
+def bench_run_name(servers, a):
+    stamp = datetime.datetime.now(datetime.timezone.utc).strftime("%Y%m%d-%H%M%S")
+    reg = servers[0][0] if len(servers) == 1 else f"{len(servers)}nodes"
+    prof = "precheck" if a.precheck else a.profile
+    fam = f"ipv{a.family}" if a.family else "dual"
+    tail = f"p{a.parallel}-{a.time}s" if not a.precheck else "port"
+    return f"iperf-mts-{stamp}-{reg}-{prof}-{fam}-{tail}"
+
 def save(out, rows, endpoints, elapsed, a):
     if not out:
         return
     csv_tmp=out/".summary.csv.tmp"
     json_tmp=out/".summary.json.tmp"
+    md_tmp=out/".share.md.tmp"
     try:
         with csv_tmp.open("w",encoding="utf-8",newline="") as f:
             writer=csv.DictWriter(f,fieldnames=FIELDS,extrasaction="ignore")
             writer.writeheader()
             writer.writerows(rows)
-        json_tmp.write_text(json.dumps({"version":VERSION,"elapsed_seconds":elapsed,
-            "parameters":vars(a),"endpoints":endpoints,"results":rows},ensure_ascii=False,indent=2),encoding="utf-8")
+        payload={
+            "schema_version":2,
+            "tool":{"name":"MTS iPerf","version":VERSION},
+            "generated_at_utc":datetime.datetime.now(datetime.timezone.utc).isoformat(),
+            "version":VERSION,
+            "elapsed_seconds":elapsed,
+            "parameters":vars(a),
+            "endpoints":endpoints,
+            "results":rows,
+        }
+        json_tmp.write_text(json.dumps(payload,ensure_ascii=False,indent=2)+"\n",encoding="utf-8")
+        md_tmp.write_text(build_share_markdown(rows,endpoints,elapsed,a),encoding="utf-8")
         os.replace(csv_tmp,out/"summary.csv")
         os.replace(json_tmp,out/"summary.json")
+        os.replace(md_tmp,out/"share.md")
     finally:
-        for path in (csv_tmp,json_tmp):
+        for path in (csv_tmp,json_tmp,md_tmp):
             try:
                 path.unlink()
             except FileNotFoundError:
@@ -1930,6 +1985,7 @@ def main(argv):
                             selected.no_color = a.no_color
                             selected.color = a.color
                             selected.no_live = a.no_live
+                            selected.share = a.share
                             for name in ("lang","verbose","geo_online","geo_city_db","geo_asn_db","source_ipv4","source_ipv6"):
                                 setattr(selected,name,getattr(a,name))
                             a = selected
@@ -1963,16 +2019,20 @@ def main(argv):
         print("Ошибка: iPerf3 не установлен. Debian/Ubuntu: apt install -y iperf3",file=sys.stderr)
         return 2
     out = None
-    if a.out:
+    if a.out and not a.no_save:
         root = Path(a.out).expanduser()
-        stamp = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+        run_slug = bench_run_name(servers, a)
         try:
             root.mkdir(parents=True,exist_ok=True)
-            out = root/f"mts-{stamp}-{os.getpid()}"
-            out.mkdir(mode=0o700)
+            candidate = root / run_slug
+            if candidate.exists():
+                candidate = root / f"{run_slug}-{os.getpid()}"
+            candidate.mkdir(mode=0o700)
+            out = candidate
         except OSError as e:
-            print(f"Ошибка создания каталога: {e}",file=sys.stderr)
-            return 2
+            short_note(localize(f"Не удалось создать {root}: {e} (результаты только на экране).",
+                                f"Could not create {root}: {e} (screen output only)."),"33")
+            out = None
     if a.family in (0,6) and not a.source_ipv6 and net is None:
         net=route_info()
     planned = plan_tasks(servers,a)
@@ -2086,8 +2146,21 @@ def main(argv):
         compact_report(rows,endpoints,a)
         compact_summary(rows,elapsed,a)
     save(out,rows,endpoints,elapsed,a)
+    if a.share:
+        print("\n"+build_share_markdown(rows,endpoints,elapsed,a),end="")
     if out:
-        short_note(f"Отчёт и исходные данные: {out}")
+        share_path = out / "share.md"
+        base_dir = str(Path(a.out).expanduser()).rstrip("/") or "."
+        card_lines = [
+            paint(pad(localize("Каталог","Folder"),12),"90") + paint(str(out),"36"),
+            paint(pad("Markdown",12),"90") + paint(str(share_path),"32"),
+            paint(pad(localize("Копия","Copy"),12),"90") + f"cat {share_path}",
+            paint(pad(localize("Сравнить","Compare"),12),"90") + f"python3 vps/compare.py {base_dir}/ --type iperf",
+        ]
+        print()
+        title = "◈ " + localize("СОХРАНЕНО В BENCH · ПОДЕЛИТЬСЯ И СРАВНИТЬ","SAVED TO BENCH · SHARE & COMPARE")
+        for card_line in render_card(title, card_lines, WIDTH):
+            print(card_line, flush=True)
     return 0 if rows and all(r["status"]=="OK" for r in rows) else 1
 
 if __name__ == "__main__":
@@ -2100,3 +2173,4 @@ if __name__ == "__main__":
         # Prevent further network activity if the output consumer closes its pipe.
         sys.exit(141)
 PYTHON
+

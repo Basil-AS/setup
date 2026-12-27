@@ -2,6 +2,24 @@
 
 Все значимые изменения проекта фиксируются в этом файле в формате [Keep a Changelog](https://keepachangelog.com/ru/1.1.0/).
 
+## [1.2.0] — 2026-12-27
+
+### Единый каталог результатов `./bench`, шаринг и сравнение
+- **Автосохранение в `./bench` по умолчанию** для обоих скриптов с датой и параметрами в имени:
+  - `vps/vps-audit.sh` (`v1.2.0`): сохраняет `bench/vps-audit-YYYYMMDD-HHMMSS-<profile>-<ip>[-masked].json` и компактный `*.md` для копирования/публикации (`--out DIR` / `--bench-dir DIR`, `--no-save`, `--share`).
+  - `iperf-mts.sh` (`v2.8.0`): сохраняет `bench/iperf-mts-YYYYMMDD-HHMMSS-<region>-<profile>-<ip>-p<N>-<T>s/` (`summary.json`, `summary.csv`, `share.md` и сырые журналы; `--out DIR` / `--bench-dir DIR`, `--no-save`, `--share`).
+- **Обновлённый UX/UI 2026 в обоих мастерах**:
+  - В `vps-audit.sh` на шаге `05 / ГОТОВО К ЗАПУСКУ` добавлена строка статуса сохранения и мгновенный переключатель `Сохранять в ./bench`.
+  - В `iperf-mts.sh` шаг `05 / ГОТОВО К ЗАПУСКУ` и финальная сводка переведены на единую скруглённую карточку 2026 (`╭─ ◈ ... ─╮`).
+  - В конце работы оба скрипта показывают карточку `◈ СОХРАНЕНО В BENCH · ПОДЕЛИТЬСЯ И СРАВНИТЬ` с готовыми командами `cat ...` и `python3 vps/compare.py bench/`.
+- **Умное сравнение (`vps/compare.py` `v1.2.0`)**:
+  - Поддержка передачи папки (`python3 vps/compare.py bench/`) с автообнаружением отчётов.
+  - Поддержка сравнения как отчётов **VPS Audit** (включая счётчик регионов сервисов), так и отчётов **MTS iPerf3** (`--type iperf`: TCP upload/download/bidir, TCP/ICMP RTT, UDP jitter/loss).
+  - Флаг `--markdown` / `--md` / `--share` для мгновенного экспорта Markdown-таблицы сравнения.
+- **Качество и безопасность**:
+  - Устранены все оставшиеся `info`/`style`-замечания `shellcheck` в `vps/vps-audit.sh` (0 замечаний на всех уровнях) и все замечания `ruff` / `ty` в `vps/compare.py`.
+  - Усилены все GitHub Actions workflow (`terminal-ui.yml`, `vps-audit.yml`, `release.yml`): все внешние actions привязаны к полным commit SHA, добавлены явные минимальные `permissions:` и `persist-credentials: false` (**0 high/medium/low** в `zizmor --offline` и **0 ошибок** в `actionlint`).
+
 ## [1.1.0] — 2026-12-25
 
 ### VPS Audit (`vps/vps-audit.sh` v1.1.0)

@@ -282,3 +282,51 @@ for mode in ('full','max'):
     assert data['results']['upload_4']=='50.0'
 PYTEST
 echo 'PASS: comparison layout and actual full/max HTTP limits'
+
+# Verify ./bench saving (.json + .md), --share output, and compare.py directory/markdown/iperf modes.
+PATH="$tmp:$PATH" bash vps/vps-audit.sh --ai --ipv4 --mask-ip --out="$tmp/bench" --share > "$tmp/bench-run.txt"
+grep -q 'СОХРАНЕНО В BENCH' "$tmp/bench-run.txt"
+grep -q '### VPS Audit' "$tmp/bench-run.txt"
+python3 - "$tmp/bench" <<'PYTEST'
+import json, pathlib, sys
+bench = pathlib.Path(sys.argv[1])
+jsons = list(bench.glob('vps-audit-*-ai-ipv4-masked.json'))
+mds = list(bench.glob('vps-audit-*-ai-ipv4-masked.md'))
+assert len(jsons) == 1 and len(mds) == 1, (jsons, mds)
+assert '### VPS Audit' in mds[0].read_text(encoding='utf-8')
+# Add a second VPS report and two mock MTS iPerf reports to verify bench/ discovery.
+(bench / 'vps-audit-20260101-000000-quick-ipv4.json').write_text(json.dumps({
+    'schema_version': 2,
+    'results': {'sysbench_1': '1500.0', 'download_4': '250.0'},
+    'summary': {'service_regions_identified': 12},
+}), encoding='utf-8')
+(bench / 'vps-audit-20260102-000000-quick-ipv4.json').write_text(json.dumps({
+    'schema_version': 2,
+    'results': {'sysbench_1': '1800.0', 'download_4': '300.0'},
+    'summary': {'service_regions_identified': 18},
+}), encoding='utf-8')
+for tag, up, down, rtt in (('a', 420.5, 510.2, 14.2), ('b', 610.0, 490.0, 11.8)):
+    d = bench / f'iperf-mts-2026010{1 if tag=="a" else 2}-000000-msk-standard-ipv4-p4-10s'
+    d.mkdir()
+    (d / 'summary.json').write_text(json.dumps({
+        'schema_version': 2,
+        'endpoints': [],
+        'results': [
+            {'protocol': 'TCP', 'mode': 'upload', 'status': 'OK', 'upload_mbps': up, 'rtt_ms': rtt},
+            {'protocol': 'TCP', 'mode': 'download', 'status': 'OK', 'download_mbps': down, 'rtt_ms': rtt},
+        ],
+    }), encoding='utf-8')
+PYTEST
+python3 vps/compare.py "$tmp/bench" --type vps --markdown > "$tmp/compare-vps.md"
+grep -q '| Параметр |' "$tmp/compare-vps.md"
+python3 vps/compare.py "$tmp/bench" --type iperf --json > "$tmp/compare-iperf.json"
+python3 - "$tmp/compare-iperf.json" <<'PYTEST'
+import json, sys
+data = json.load(open(sys.argv[1], encoding='utf-8'))
+assert data['tool_type'] == 'iperf'
+assert len(data['servers']) == 2
+up = next(m for m in data['metrics'] if m['metric'] == 'TCP Upload (max)')
+assert up['best_indices'] == [1]
+PYTEST
+echo 'PASS: ./bench saving, --share Markdown, and compare.py bench/ discovery (VPS + iPerf)'
+

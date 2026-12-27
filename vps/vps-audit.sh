@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # VPS Audit: bounded, read-only-first Linux VPS inspection.
 set -u
-VERSION=1.1.0
+VERSION=1.2.0
 verbose=0; no_live=0; no_color=0; help_requested=0; started_seconds=$SECONDS
 original_locale="${LC_ALL:-${LC_MESSAGES:-${LANG:-C}}}"
 export LC_ALL=C
 mode=quick; json=''; family_filter=''; bind=''; proxy=''; browser=0; browser_dir=''; lang=ru; iperf_target=''; speedtest_region=''
 services_level=auto; interactive=auto; color_choice=auto; argv_count=$#
 ipregion_mode=0; ai_only=0; emoji=1; mask_ip=0; geoip_breakdown=0; show_attention=1; list_services=0
+bench_dir=./bench; bench_dir_explicit=0; save_bench=1; share_mode=0
 req_groups=''; req_services=''; yt_lang=ru; custom_timeout=''; google_maps_key="${GOOGLE_MAPS_API_KEY:-}"
 while [ "$#" -gt 0 ]; do
  x=$1; shift
@@ -27,6 +28,10 @@ while [ "$#" -gt 0 ]; do
  --mask-ip) mask_ip=1;;
  --geoip-breakdown) geoip_breakdown=1;;
  --no-attention) show_attention=0;;
+ --out=*|--bench-dir=*) bench_dir=${x#*=}; bench_dir_explicit=1; save_bench=1;;
+ --out|--bench-dir) [ "$#" -gt 0 ] || exit 2; bench_dir=$1; bench_dir_explicit=1; save_bench=1; shift;;
+ --no-save) save_bench=0;;
+ --share) share_mode=1;;
  --youtube-lang=*) yt_lang=${x#*=};;
  --youtube-lang) [ "$#" -gt 0 ] || exit 2; yt_lang=$1; shift;;
  --google-maps-key=*) google_maps_key=${x#*=};;
@@ -71,14 +76,16 @@ if [ "$help_requested" = 1 ]; then
    '  Русский по умолчанию. --lang=en — английский; --lang=auto — по локали.' \
    '  --ipregion — быстрый дашборд геолокации, платформ, AI, GeoIP и CDN.' \
    '  --ai — мгновенный аудит всех 55+ AI (Web, IDE, Creative и API) + GeoIP.' \
-   '  --verbose — подробные сведения; --no-live — без живого прогресса.'
+   '  По умолчанию сохраняет JSON и Markdown (поделиться) в ./bench (--no-save отключить).' \
+   '  --share — вывести компактный Markdown-отчёт для копирования; --verbose — подробно.'
  else
   printf '%s\n' 'VPS Audit — Linux VPS & service region diagnostics (2026)' \
    '  No args: interactive TTY; non-TTY defaults to quick.' \
    '  Russian by default; --lang=en or --lang=auto select English or locale.' \
    '  --ipregion: fast IPRegion dashboard (platforms, AI, GeoIP, CDN).' \
    '  --ai: fast audit of all 55+ AI services (Web, IDE, Creative & API) + GeoIP.' \
-   '  --verbose: detailed diagnostics; --no-live: disable live progress.'
+   '  Saves JSON & shareable Markdown into ./bench by default (--no-save to disable).' \
+   '  --share: print copy-ready Markdown summary; --verbose: detailed diagnostics.'
  fi
  printf '%s\n' \
   '  --quick | --standard | --full | --max | --ipregion | --ai' \
@@ -86,6 +93,7 @@ if [ "$help_requested" = 1 ]; then
   '  --services=basic|popular|all|none  --group=platforms,ai,availability,geoip,cdn' \
   '  --service=NAME[,NAME...]  --list-services' \
   '  --flags/--no-flags  --mask-ip  --geoip-breakdown  --no-attention' \
+  '  --out=DIR (--bench-dir=DIR, default ./bench)  --no-save  --share' \
   '  --youtube-lang=LANG  --google-maps-key=KEY (or GOOGLE_MAPS_API_KEY)' \
   '  --lang=ru|en|auto  --color=auto|always|never  --no-color  -t/--timeout=SEC' \
   '  -4/--ipv4 | -6/--ipv6 | --both  --json[=FILE]' \
@@ -939,12 +947,28 @@ run_wizard(){
      if ((rc==0)); then case "$REPLY" in 2) mode=standard; profile_default=2;;3) mode=quick; profile_default=1;; esac; fi
     fi;;
    5)
+    local svc_summary disp_flags disp_ip disp_save save_hint
+    if [ "$ai_only" = 1 ]; then
+     svc_summary=$(say 'Все AI + GeoIP' 'All AI + GeoIP')
+    else
+     svc_summary=$(services_name)
+    fi
+    if [ "$emoji" = 1 ]; then disp_flags=$(say 'флаги стран вкл' 'country flags on'); else disp_flags=$(say 'ASCII/текст' 'plain'); fi
+    if [ "$mask_ip" = 1 ]; then disp_ip=$(say 'IP скрыт' 'IP masked'); else disp_ip=$(say 'IP открыт' 'IP shown'); fi
+    if [ "$save_bench" = 1 ]; then
+     disp_save="${bench_dir} (json · md)"
+     save_hint=$(say 'включено' 'enabled')
+    else
+     disp_save=$(say 'только экран' 'screen only')
+     save_hint=$(say 'выключено' 'disabled')
+    fi
     ui_card_title="◈ $(say 'ПАРАМЕТРЫ ЗАПУСКА' 'RUN CONFIGURATION')"
     ui_start "$(say 'Параметр' 'Parameter')" 25 14 "$(say 'Значение' 'Value')" 30 12
     ui_cells "$(say 'Режим' 'Profile')" "" "$(profile_name)" "$CN"
     ui_cells "IP" "" "IPv${family_filter:-4 + IPv6}" ""
-    ui_cells "$(say 'Сервисы' 'Services')" "" "$([ "$ai_only" = 1 ] && say 'Все AI + GeoIP' 'All AI + GeoIP' || services_name)" ""
-    ui_cells "$(say 'Оформление' 'Display')" "" "$([ "$emoji" = 1 ] && say 'флаги стран вкл' 'country flags on' || say 'ASCII/текст' 'plain') · $([ "$mask_ip" = 1 ] && say 'IP скрыт' 'IP masked' || say 'IP открыт' 'IP shown')" ""
+    ui_cells "$(say 'Сервисы' 'Services')" "" "$svc_summary" ""
+    ui_cells "$(say 'Оформление' 'Display')" "" "${disp_flags} · ${disp_ip}" ""
+    ui_cells "$(say 'Сохранение' 'Save report')" "" "$disp_save" "$GN"
     cfg_block=$(ui_close)
     rm -f -- "$ui_file"; ui_table=0; ui_file=''; ui_card_title=''
     cfg_rows=$(printf '%s\n' "$cfg_block" | wc -l)
@@ -952,14 +976,18 @@ run_wizard(){
     choose_tty "$(say '05 / ГОТОВО К ЗАПУСКУ' '05 / READY TO START')" "$step5_default" \
       "$(say 'Запустить' 'Start')||green" \
       "$(say 'Отмена' 'Cancel')" \
-      "$(say 'Флаги стран (--flags / --no-flags)' 'Country flags (--flags / --no-flags)')|$([ "$emoji" = 1 ] && say 'включено' 'enabled' || say 'выключено' 'disabled')" \
-      "$(say 'Скрыть IP (--mask-ip)' 'Mask IP (--mask-ip)')|$([ "$mask_ip" = 1 ] && say 'включено' 'enabled' || say 'выключено' 'disabled')" || rc=$?
+      "$(say 'Флаги стран (--flags / --no-flags)' 'Country flags (--flags / --no-flags)')|$(if [ "$emoji" = 1 ]; then say 'включено' 'enabled'; else say 'выключено' 'disabled'; fi)" \
+      "$(say 'Скрыть IP (--mask-ip)' 'Mask IP (--mask-ip)')|$(if [ "$mask_ip" = 1 ]; then say 'включено' 'enabled'; else say 'выключено' 'disabled'; fi)" \
+      "$(say "Сохранять в ${bench_dir} (--no-save)" "Save to ${bench_dir} (--no-save)")|${save_hint}" || rc=$?
     if ((rc==0)); then
      if [ "$REPLY" = 1 ]; then break
      elif [ "$REPLY" = 2 ]; then return 130
-     elif [ "$REPLY" = 3 ] || [ "$REPLY" = 4 ]; then
+     elif [ "$REPLY" = 3 ] || [ "$REPLY" = 4 ] || [ "$REPLY" = 5 ]; then
       step5_default=$REPLY
-      if [ "$REPLY" = 3 ]; then emoji=$((1-emoji)); else mask_ip=$((1-mask_ip)); fi
+      if [ "$REPLY" = 3 ]; then emoji=$((1-emoji))
+      elif [ "$REPLY" = 4 ]; then mask_ip=$((1-mask_ip))
+      else save_bench=$((1-save_bench))
+      fi
       if ((CHOOSE_TTY_ROWS>0)); then
        printf '\033[%dA\r\033[J' "$((cfg_rows+1+CHOOSE_TTY_ROWS))" >&9
       fi
@@ -1242,7 +1270,7 @@ for family in "${families[@]}"; do
   default6=$(awk '{for(i=1;i<NF;i++) if($i=="src"){print $(i+1);exit}}' <<< "$route6")
   if [ -n "$dev6" ]; then
    while IFS= read -r candidate; do
-    [ -n "$candidate" ] && [ "$candidate" != "$default6" ] || continue
+    if [ -z "$candidate" ] || [ "$candidate" = "$default6" ]; then continue; fi
     auto_bind6=$candidate
     addr=$(ipcheck 6)
     if valid 6 "$addr"; then
@@ -1685,8 +1713,9 @@ if [ "$services_level" != none ] && has python3; then
  if [ -t 2 ] && [ "$no_live" = 0 ] && [ "${TERM:-}" != dumb ]; then live=1; fi
  probe_file=$(mktemp) || exit 1
  trap 'rm -f -- "$tmp" "${ui_file:-}" "${probe_file:-}"' EXIT
+ probe_rc=0
  PYTHONIOENCODING=utf-8 VPS_AUDIT_GROUPS="$req_groups" VPS_AUDIT_SERVICES="$req_services" VPS_AUDIT_YT_LANG="$yt_lang" VPS_AUDIT_GOOGLE_MAPS_KEY="$google_maps_key" \
-  python3 - "$level" "${families[*]}" "$bind" "$proxy" "$service_timeout" "$addr4" "$addr6" "$live" "$auto_bind6" > "$probe_file" <<'PYPROBES'
+  python3 - "$level" "${families[*]}" "$bind" "$proxy" "$service_timeout" "$addr4" "$addr6" "$live" "$auto_bind6" > "$probe_file" <<'PYPROBES' || probe_rc=$?
 # BEGIN GENERATED SERVICE PROBES
 """Independent, unauthenticated service observations; no remote code execution."""
 import ctypes as C
@@ -3233,7 +3262,7 @@ if __name__ == '__main__':
     main()
 # END GENERATED SERVICE PROBES
 PYPROBES
- if [ "$?" -ne 0 ]; then
+ if [ "$probe_rc" -ne 0 ]; then
   ui_note "$(say 'Ошибка модуля региональных проверок.' 'Region probe backend failed.')" "$YL"
  fi
  if [ -n "${VPS_AUDIT_OFFLINE_FIXTURE:-}" ]; then
@@ -4655,12 +4684,41 @@ ui_close
 fi
 rec elapsed_seconds "$((SECONDS-started_seconds))"
 
-if [ -n "$json" ]; then
- if [ "$json" != "-" ] && { [ -e "$json" ] || [ -L "$json" ]; }; then echo "Файл уже существует, перезапись запрещена: $json" >&2; exit 1; fi
+bench_json=''; bench_md=''
+if [ "$save_bench" = 1 ] && [ "$json" != "-" ]; then
+ if [ -z "${VPS_AUDIT_OFFLINE_FIXTURE:-}" ] || [ "$bench_dir_explicit" = 1 ]; then
+  run_profile_slug=$mode
+  [ "$ipregion_mode" = 1 ] && run_profile_slug=ipregion
+  [ "$ai_only" = 1 ] && run_profile_slug=ai
+  run_family_slug=dual
+  [ "$family_filter" = 4 ] && run_family_slug=ipv4
+  [ "$family_filter" = 6 ] && run_family_slug=ipv6
+  run_mask_slug=''
+  [ "$mask_ip" = 1 ] && run_mask_slug='-masked'
+  run_stamp=$(date -u '+%Y%m%d-%H%M%S')
+  if mkdir -p -- "$bench_dir" 2>/dev/null; then
+   bench_base="${bench_dir%/}/vps-audit-${run_stamp}-${run_profile_slug}-${run_family_slug}${run_mask_slug}"
+   bench_json="${bench_base}.json"
+   bench_md="${bench_base}.md"
+  else
+   ui_note "$(say "Не удалось создать каталог ${bench_dir}; результаты только на экране." "Could not create ${bench_dir}; screen output only.")" "$YL"
+  fi
+ fi
+fi
+
+if [ -n "$json" ] || [ -n "$bench_json" ] || [ "$share_mode" = 1 ]; then
+ if [ -n "$json" ] && [ "$json" != "-" ] && { [ -e "$json" ] || [ -L "$json" ]; }; then echo "Файл уже существует, перезапись запрещена: $json" >&2; exit 1; fi
  if ! has python3; then echo 'Для экспорта JSON нужен Python 3' >&2; exit 3; fi
- python3 - "$tmp" "$json" "$mode" "$VERSION" <<'PY' 1> >(if [ "$json" = "-" ]; then cat >&3; else cat; fi)
+ python3 - "$tmp" "$json" "$mode" "$VERSION" "$bench_json" "$bench_md" "$mask_ip" "$lang" "$share_mode" "$ipregion_mode" "$ai_only" <<'PY' 1> >(if [ "$json" = "-" ]; then cat >&3; else cat; fi)
 import os,sys,json,re
+from collections import Counter
 from datetime import datetime,timezone
+
+tmp_path, json_out, profile, version, bench_json, bench_md, mask_ip_flag, lang, share_flag, ipregion_flag, ai_flag = sys.argv[1:12]
+mask_ip = mask_ip_flag == '1'
+ru = lang == 'ru'
+share_mode = share_flag == '1'
+
 data={}
 checks=[]
 def source_for(k):
@@ -4700,7 +4758,14 @@ def classify(k,v):
  if k.startswith('module_') and v=='loaded': return 'enabled'
  if k.startswith('module_') and v=='available': return 'available'
  return 'available'
-with open(sys.argv[1]) as f:
+def mask_addr(addr):
+ if not mask_ip or not isinstance(addr, str): return addr
+ if ':' in addr:
+  parts = addr.split(':')
+  return ':'.join(parts[:2]) + ':*:*' if len(parts) >= 2 else 'masked'
+ parts = addr.split('.')
+ return '.'.join(parts[:2]) + '.*.*' if len(parts) == 4 else 'masked'
+with open(tmp_path, encoding='utf-8') as f:
  for line in f:
   fields=line.rstrip('\n').split('\t',2)
   if len(fields)!=3: continue
@@ -4752,11 +4817,13 @@ with open(sys.argv[1]) as f:
   if k=='ipv6_source':
    check['reason']='This probes one explicit source; failure may be egress, endpoint or NAT'
   checks.append(check)
+
+now_utc = datetime.now(timezone.utc)
 obj={
  'schema_version':2,
- 'tool':{'name':'VPS Audit','version':sys.argv[4]},
- 'generated_at_utc':datetime.now(timezone.utc).isoformat(),
- 'profile':sys.argv[3],
+ 'tool':{'name':'VPS Audit','version':version},
+ 'generated_at_utc':now_utc.isoformat(),
+ 'profile':profile,
  'results':data,
  'checks':checks,
  'summary':{
@@ -4773,12 +4840,110 @@ obj={
  },
  'notes':['Unknown and unverified are not zero','HTTP status does not establish model access','CDN country is not user region','Kernel module visibility does not prove a working VPN tunnel']
 }
-if sys.argv[2]=='-':
- print(json.dumps(obj,indent=2,ensure_ascii=False))
-else:
- fd=os.open(sys.argv[2],os.O_WRONLY|os.O_CREAT|os.O_EXCL,0o600)
- with os.fdopen(fd,'w') as f: json.dump(obj,f,indent=2,ensure_ascii=False)
 
+def write_exclusive(path_str, content, mode_bits=0o600):
+ fd = os.open(path_str, os.O_WRONLY | os.O_CREAT | os.O_EXCL, mode_bits)
+ with os.fdopen(fd, 'w', encoding='utf-8') as f:
+  f.write(content)
+
+def build_markdown():
+ mode_label = 'AI Audit' if ai_flag == '1' else 'IPRegion' if ipregion_flag == '1' else profile
+ lines = [f"### VPS Audit v{version} — `{mode_label}` ({now_utc.strftime('%Y-%m-%d %H:%M UTC')})", ""]
+ summary_rows = []
+ if data.get('os'):
+  summary_rows.append(('ОС' if ru else 'OS', str(data['os'])))
+ if data.get('cpu_model'):
+  cores = f" ({data['vcpu']} vCPU)" if data.get('vcpu') else ''
+  summary_rows.append(('CPU', f"{data['cpu_model']}{cores}"))
+ if data.get('ram'):
+  summary_rows.append(('RAM', str(data['ram'])))
+ if data.get('ipv4') and data.get('ipv4') != 'unavailable':
+  asn4 = f" · AS{data['asn_4']} {data.get('org_4', '')}".strip() if data.get('asn_4') else ''
+  summary_rows.append(('IPv4', f"`{mask_addr(data['ipv4'])}`{asn4}"))
+ if data.get('ipv6') and data.get('ipv6') != 'unavailable':
+  asn6 = f" · AS{data['asn_6']} {data.get('org_6', '')}".strip() if data.get('asn_6') else ''
+  summary_rows.append(('IPv6', f"`{mask_addr(data['ipv6'])}`{asn6}"))
+ for k, lbl in (('sysbench_1', 'CPU single'), ('aes-128-gcm', 'AES-128-GCM'), ('chacha20-poly1305', 'ChaCha20-Poly1305'),
+                ('disk', 'Disk 4K'), ('download_4', 'IPv4 ↓'), ('upload_4', 'IPv4 ↑'), ('download_6', 'IPv6 ↓'), ('upload_6', 'IPv6 ↑')):
+  if data.get(k) and data[k] not in ('unavailable', 'unknown'):
+   summary_rows.append((lbl, str(data[k])))
+ geo_countries = [c['country'] for c in checks if c.get('id') in ('geoip', 'service_region') and c.get('country')]
+ if geo_countries:
+  top_cc, top_n = Counter(geo_countries).most_common(1)[0]
+  summary_rows.append(('Консенсус' if ru else 'Consensus', f"**{top_cc}** ({top_n}/{len(geo_countries)})"))
+ if summary_rows:
+  lines.append('| ' + ('Параметр' if ru else 'Parameter') + ' | ' + ('Значение' if ru else 'Value') + ' |')
+  lines.append('| --- | --- |')
+  for k, v in summary_rows:
+   lines.append(f"| {k} | {v.replace('|', '/')} |")
+  lines.append('')
+ svc_map = {}
+ for c in checks:
+  if c.get('id') in ('service_region', 'availability'):
+   lbl = c.get('label') or c.get('service')
+   fam = c.get('ip_version')
+   if not lbl or fam not in (4, 6):
+    continue
+   st = c.get('status')
+   if c.get('country'):
+    val = c['country']
+   elif st in ('reachable', 'auth_required') and c.get('http_status'):
+    val = '✓ ' + str(c['http_status'])
+   elif st in ('region_rejected', 'ip_blocked'):
+    val = '✕ ' + st
+   elif st == 'challenge':
+    val = '⚡ WAF'
+   else:
+    val = '—'
+   svc_map.setdefault(lbl, {})[fam] = val
+ if svc_map:
+  fams = sorted({f for v in svc_map.values() for f in v})
+  hdr = ['Сервис' if ru else 'Service'] + [f'IPv{f}' for f in fams]
+  lines.append('| ' + ' | '.join(hdr) + ' |')
+  lines.append('| ' + ' | '.join(['---'] * len(hdr)) + ' |')
+  for lbl in list(svc_map.keys())[:40]:
+   row_vals = [svc_map[lbl].get(f, '—') for f in fams]
+   lines.append('| ' + lbl.replace('|', '/') + ' | ' + ' | '.join(str(x).replace('|', '/') for x in row_vals) + ' |')
+  if len(svc_map) > 40:
+   lines.append('')
+   lines.append(f"_…{'и ещё' if ru else 'and'} {len(svc_map) - 40} {'сервисов в JSON-отчёте' if ru else 'more services in JSON report'}._")
+ lines.append('')
+ return '\n'.join(lines)
+
+json_text = json.dumps(obj, indent=2, ensure_ascii=False) + '\n'
+if json_out == '-':
+ print(json_text, end='')
+elif json_out:
+ write_exclusive(json_out, json_text, 0o600)
+
+if bench_json and bench_json != json_out:
+ try:
+  write_exclusive(bench_json, json_text, 0o600)
+ except OSError:
+  pass
+
+md_text = ''
+if bench_md or share_mode:
+ md_text = build_markdown()
+ if bench_md:
+  try:
+   write_exclusive(bench_md, md_text, 0o644)
+  except OSError:
+   pass
+ if share_mode and json_out != '-':
+  print('\n' + md_text, end='')
 PY
- if [ "$json" = "-" ]; then :; else ui_note "JSON: $json" "$DM"; fi
+ if [ "$json" != "-" ]; then
+  if [ -n "$json" ]; then ui_note "JSON: $json" "$DM"; fi
+  if [ -n "$bench_json" ] && [ -f "$bench_json" ]; then
+   ui_card_title="◈ $(say 'СОХРАНЕНО В BENCH · ПОДЕЛИТЬСЯ И СРАВНИТЬ' 'SAVED TO BENCH · SHARE & COMPARE')"
+   ui_start "$(say 'Файл' 'Item')" 12 10 "$(say 'Путь / Команда' 'Path / Command')" 62 18
+   ui_cells "JSON" "" "$bench_json" "$CN"
+   [ -f "$bench_md" ] && ui_cells "Markdown" "" "$bench_md" "$GN"
+   [ -f "$bench_md" ] && ui_cells "$(say 'Копия' 'Copy')" "" "cat ${bench_md}" ""
+   ui_cells "$(say 'Сравнить' 'Compare')" "" "python3 vps/compare.py ${bench_dir%/}/" ""
+   ui_close
+  fi
+ fi
 fi
+
